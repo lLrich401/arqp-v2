@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+pytest-cache-files-*/
+
+# Virtual environments
+.venv/
+venv/
+
+# Build outputs
+build/
+dist/
+.dist/
+
+# Local/editor noise
+.DS_Store
+Thumbs.db
+*.log
+
+# Generated experiment outputs.
+# Keep publication-ready result artifacts, ignore scratch outputs.
+results/*
+!results/arqp_results.csv
+!results/udp_results.csv
+!results/tcp_results.csv
+!results/summary.csv
+!results/final_loss_rate.png
+!results/critical_delivery_rate.png
+!results/overhead_ratio.png
+!results/recovery_success.png
