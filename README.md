@@ -1,15 +1,14 @@
 # ARQP-v2
 
-[English](README.md) | [한국어](README.ko.md)
+[English](README.md) | [Korean](README.ko.md)
 
-**ARQP-v2** is a research prototype for priority-aware realtime transport over UDP.
+**ARQP-v2** is a priority-aware realtime UDP transport research prototype with FEC, delayed NACK, recovered DATA delivery, HMAC/AEAD security, and UDP baseline experiments.
 
 It explores a practical networking question:
 
 > Can a lightweight UDP protocol layer reduce final packet loss for important realtime packets without turning every packet into TCP-style reliable traffic?
 
-ARQP-v2 combines packet priority classes, XOR-based FEC, delayed NACK fallback, recovered DATA delivery, and optional payload security.
-The repository includes the ARQP-v2 protocol implementation, UDP/TCP baselines, CSV experiment output, graph generation scripts, and tests.
+ARQP-v2 combines packet priority classes, XOR-based FEC, delayed NACK fallback, recovered DATA delivery, and optional payload security. The repository includes the protocol implementation, UDP/TCP baselines, CSV experiment output, graph generation scripts, and tests.
 
 ---
 
@@ -17,8 +16,13 @@ The repository includes the ARQP-v2 protocol implementation, UDP/TCP baselines, 
 
 ARQP-v2 is currently released as a **v1.0-research prototype**.
 
-This project is **not** intended to replace TCP, QUIC, or production transport protocols.
-Instead, it demonstrates a focused research idea:
+Recommended GitHub repository description:
+
+```text
+Priority-aware realtime UDP transport research prototype with FEC, delayed NACK, AEAD/HMAC, and UDP baseline experiments.
+```
+
+This project is **not** intended to replace TCP, QUIC, or production transport protocols. It demonstrates a focused research idea:
 
 > Priority-aware recovery can reduce final packet loss for important realtime packets compared with plain UDP, while keeping the recovery policy selective rather than fully reliable.
 
@@ -33,8 +37,7 @@ Realtime applications often contain mixed traffic:
 * fresh state where old packets are not worth recovering
 * disposable updates where loss is acceptable
 
-Plain UDP gives low latency but does not recover packet loss.
-TCP reliably delivers bytes, but retransmission and strict ordering can add latency that is not always appropriate for realtime state synchronization.
+Plain UDP gives low latency but does not recover packet loss. TCP reliably delivers bytes, but retransmission and strict ordering can add latency that is not always appropriate for realtime state synchronization.
 
 ARQP-v2 targets the middle ground:
 
@@ -50,12 +53,12 @@ ARQP-v2 is designed around one core idea:
 
 Instead of treating all packets equally, ARQP-v2 classifies traffic by priority and applies different recovery policies depending on importance.
 
-| Priority        | Name               | Purpose                             | Recovery Policy                  |
-| --------------- | ------------------ | ----------------------------------- | -------------------------------- |
-| `R3_CRITICAL`   | Critical Reliable  | control, session, critical commands | reliable handling / ACK-oriented |
-| `R2_PROTECTED`  | Protected Realtime | important realtime state            | FEC + delayed NACK fallback      |
-| `R1_FRESH`      | Fresh Realtime     | state where old data becomes stale  | usually no recovery              |
-| `R0_DISPOSABLE` | Disposable         | low-value updates                   | loss accepted                    |
+| Priority | Name | Purpose | Recovery Policy |
+| --- | --- | --- | --- |
+| `R3_CRITICAL` | Critical Reliable | control, session, critical commands | reliable handling / ACK-oriented |
+| `R2_PROTECTED` | Protected Realtime | important realtime state | FEC + delayed NACK fallback |
+| `R1_FRESH` | Fresh Realtime | state where old data becomes stale | usually no recovery |
+| `R0_DISPOSABLE` | Disposable | low-value updates | loss accepted |
 
 The main research target is `R2_PROTECTED` traffic.
 
@@ -87,28 +90,20 @@ The main research target is `R2_PROTECTED` traffic.
 * delivers recovered DATA back into the application receive path
 * reports overhead ratio in experiment output
 
-ARQP-v2 does not claim to be better than TCP in all cases.
-It focuses on realtime packet recovery where selective reliability is more useful than full byte-stream reliability.
+ARQP-v2 does not claim to be better than TCP in all cases. It focuses on realtime packet recovery where selective reliability is more useful than full byte-stream reliability.
 
 ---
 
 ## Core Features
 
 * UDP-based realtime transport prototype
-* Priority-based packet classes:
-
-  * `R3_CRITICAL`
-  * `R2_PROTECTED`
-  * `R1_FRESH`
-  * `R0_DISPOSABLE`
+* Priority-based packet classes: `R3_CRITICAL`, `R2_PROTECTED`, `R1_FRESH`, `R0_DISPOSABLE`
 * `R2_PROTECTED` XOR FEC recovery
 * Priority-isolated FEC groups
 * FEC group key: `(priority, fec_group_id)`
 * FEC payload length metadata
 * Binary payload preservation, including payloads ending in `\x00`
-* Pending NACK window:
-
-  * `max(20ms, smoothed_rtt_ms * 0.5)`
+* Pending NACK window: `max(20ms, smoothed_rtt_ms * 0.5)`
 * NACK cancellation after successful FEC recovery
 * Recovered DATA delivery into the application receive path
 * Binary ACK/NACK payload formats
@@ -129,30 +124,30 @@ It focuses on realtime packet recovery where selective reliability is more usefu
 
 ```text
 Application payload
-→ ARQP packet creation
-→ priority assignment
-→ optional FEC group insertion
-→ optional HMAC / AEAD security
-→ UDP send
-→ receiver parses packet
-→ receiver validates security
-→ receiver processes DATA
-→ receiver sends ACK
-→ application receives DATA
+-> ARQP packet creation
+-> priority assignment
+-> optional FEC group insertion
+-> optional HMAC / AEAD security
+-> UDP send
+-> receiver parses packet
+-> receiver validates security
+-> receiver processes DATA
+-> receiver sends ACK when required
+-> application receives DATA
 ```
 
 ### R2 Loss Recovery Flow
 
 ```text
 R2 DATA packet is missing
-→ receiver detects DATA sequence gap
-→ receiver creates pending NACK
-→ receiver waits for FEC repair packet
-→ if FEC succeeds:
+-> receiver detects DATA sequence gap
+-> receiver creates pending NACK
+-> receiver waits for FEC repair packet
+-> if FEC succeeds:
      recover DATA
      cancel pending NACK
      deliver recovered DATA to application
-→ if FEC fails or timeout occurs:
+-> if FEC fails or timeout occurs:
      send NACK
 ```
 
@@ -160,10 +155,10 @@ R2 DATA packet is missing
 
 ```text
 R2 DATA group
-→ XOR FEC repair packet generated
-→ one missing DATA shard can be recovered
-→ recovered payload is restored using length metadata
-→ recovered DATA is delivered like normal DATA
+-> XOR FEC repair packet generated
+-> one missing DATA shard can be recovered
+-> recovered payload is restored using length metadata
+-> recovered DATA is delivered like normal DATA
 ```
 
 ---
@@ -206,15 +201,8 @@ received type=DATA payload=b'server-echo:arqp-random-999'
 
 ARQP-v2 supports ChaCha20-Poly1305 AEAD payload encryption.
 
-Start server:
-
 ```powershell
 python examples/server.py --security aead --host 127.0.0.1 --port 19007
-```
-
-Start client:
-
-```powershell
 python examples/client.py --security aead --port 19007 --drop-data-seq 3
 ```
 
@@ -282,16 +270,29 @@ python experiments/run_all_experiments.py --security hmac --trials 50 --drop-rat
 
 | drop_rate | ARQP-v2 final loss | UDP final loss | ARQP-v2 critical delivery | UDP critical delivery | ARQP-v2 overhead ratio |
 | --------: | -----------------: | -------------: | ------------------------: | --------------------: | ---------------------: |
-|      0.00 |             0.0000 |         0.0000 |                    1.0000 |                1.0000 |                 0.6750 |
-|      0.05 |             0.0000 |         0.0550 |                    0.9700 |                0.9300 |                 0.6778 |
-|      0.10 |             0.0075 |         0.1025 |                    0.9450 |                0.8750 |                 0.6807 |
-|      0.20 |             0.0525 |         0.2175 |                    0.8300 |                0.7650 |                 0.6895 |
-|      0.30 |             0.0875 |         0.3225 |                    0.7100 |                0.6600 |                 0.6974 |
+| 0.00 | 0.0000 | 0.0000 | 1.0000 | 1.0000 | 0.6750 |
+| 0.05 | 0.0000 | 0.0550 | 0.9700 | 0.9300 | 0.6778 |
+| 0.10 | 0.0075 | 0.1025 | 0.9450 | 0.8750 | 0.6807 |
+| 0.20 | 0.0525 | 0.2175 | 0.8300 | 0.7650 | 0.6895 |
+| 0.30 | 0.0875 | 0.3225 | 0.7100 | 0.6600 | 0.6974 |
 
 In the simulated lossy environment, ARQP-v2 reduced final packet loss compared with the UDP baseline across all tested non-zero drop rates.
 
-The tradeoff is overhead.
-ARQP-v2 uses additional bytes for headers, ACK/NACK control, FEC repair packets, and optional security metadata.
+The tradeoff is overhead. ARQP-v2 uses additional bytes for headers, ACK/NACK control, FEC repair packets, and optional security metadata.
+
+---
+
+## Result Graphs
+
+If these files are missing, run `python experiments/plot_results.py` after generating experiment CSVs.
+
+![Final Loss Rate](results/final_loss_rate.png)
+
+![Critical Delivery Rate](results/critical_delivery_rate.png)
+
+![Overhead Ratio](results/overhead_ratio.png)
+
+![Recovery Success](results/recovery_success.png)
 
 ---
 
@@ -299,18 +300,17 @@ ARQP-v2 uses additional bytes for headers, ACK/NACK control, FEC repair packets,
 
 Important columns:
 
-| Column                   | Meaning                                               |
-| ------------------------ | ----------------------------------------------------- |
-| `raw_loss_rate`          | DATA sequence gaps observed before recovery           |
-| `final_loss_rate`        | loss remaining after FEC/NACK handling                |
-| `critical_delivery_rate` | delivery rate for important traffic                   |
-| `overhead_ratio`         | protocol overhead relative to total transmitted bytes |
-| `recovery_success_count` | average FEC recoveries per trial                      |
+| Column | Meaning |
+| --- | --- |
+| `raw_loss_rate` | DATA sequence gaps observed before recovery |
+| `final_loss_rate` | loss remaining after FEC/NACK handling |
+| `critical_delivery_rate` | delivery rate for important traffic |
+| `overhead_ratio` | protocol overhead relative to total transmitted bytes |
+| `recovery_success_count` | average FEC recoveries per trial |
 
 The expected research result is not zero overhead.
 
-ARQP-v2 spends additional bandwidth to improve important packet delivery.
-The experiment checks whether that cost reduces final loss compared with plain UDP.
+ARQP-v2 spends additional bandwidth to improve important packet delivery. The experiment checks whether that cost reduces final loss compared with plain UDP.
 
 Summary:
 
@@ -324,11 +324,9 @@ See `docs/result_analysis.md` for a report-style interpretation.
 
 TCP and ARQP-v2 optimize for different goals.
 
-TCP provides reliable ordered byte-stream delivery.
-ARQP-v2 provides selective recovery for priority-classified datagrams.
+TCP provides reliable ordered byte-stream delivery. ARQP-v2 provides selective recovery for priority-classified datagrams.
 
-Therefore, TCP is included as a reference point, not as a direct replacement target.
-The main comparison target for packet-loss behavior is the UDP baseline.
+Therefore, TCP is included as a reference point, not as a direct replacement target. The main comparison target for packet-loss behavior is the UDP baseline.
 
 ---
 
@@ -408,21 +406,7 @@ Recommended release tag:
 v1.0-research
 ```
 
-This release includes:
-
-* ARQP-v2 protocol prototype
-* priority-aware packet handling
-* `R2_PROTECTED` FEC recovery
-* delayed NACK fallback
-* NACK cancellation after FEC success
-* recovered DATA delivery
-* HMAC security mode
-* AEAD security mode
-* UDP baseline experiment
-* TCP baseline experiment
-* CSV result output
-* PNG graph generation
-* pytest test coverage
+See [RELEASE_NOTES.md](RELEASE_NOTES.md).
 
 ---
 
@@ -430,35 +414,6 @@ This release includes:
 
 This project is released under the MIT License.
 
-```text
-MIT License
-
 Copyright (c) 2026 lLrich
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files, to deal in the Software
-without restriction, including without limitation the rights to use, copy,
-modify, merge, publish, distribute, sublicense, and/or sell copies of the
-Software, and to permit persons to whom the Software is furnished to do so,
-subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED AS IS, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-```
-
-Recommended repository structure:
-
-```text
-README.md
-LICENSE
-```
-
-The full MIT License text should also be placed in a separate `LICENSE` file at the project root.
+See [LICENSE](LICENSE).
