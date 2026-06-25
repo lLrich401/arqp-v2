@@ -7,6 +7,8 @@ from collections import defaultdict
 from dataclasses import dataclass
 from typing import Callable
 
+from cryptography.exceptions import InvalidTag
+
 from .constants import DEFAULT_SECRET_KEY, MAX_PACKET_SIZE, PacketType, Priority, CongestionState
 from .packet import Packet, encode_packet, decode_packet, now_ms_epoch
 from .reliability import ReceiveWindow, default_policy
@@ -169,7 +171,13 @@ class ARQPConnection:
                 return self._app_queue.pop(0)
             return None
 
-        packet = decode_packet(raw, self.secret_key, self.security_mode, self.rx_direction_id)
+        try:
+            packet = self.decode_incoming_packet(raw)
+        except (InvalidTag, ValueError):
+            self.metrics.on_auth_failed()
+            self._debug_loss("auth-fail action=drop")
+            self._flush_pending_nacks()
+            return None
         self.metrics.on_received(packet.packet_type)
         if self.peer is None:
             self.peer = addr
@@ -182,6 +190,10 @@ class ARQPConnection:
         if self._app_queue:
             return self._app_queue.pop(0)
         return packet, addr
+
+    def decode_incoming_packet(self, raw: bytes, sender_direction_id: int | None = None) -> Packet:
+        direction_id = self.rx_direction_id if sender_direction_id is None else sender_direction_id
+        return decode_packet(raw, self.secret_key, self.security_mode, direction_id)
 
     def _handle_data(self, packet: Packet, addr: Address) -> None:
         self.received_data_priorities[packet.seq] = packet.priority

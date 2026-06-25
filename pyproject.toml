@@ -22,4 +22,4 @@ where = ["src"]
 
 [tool.pytest.ini_options]
 addopts = "-p no:cacheprovider"
-norecursedirs = [".venv", ".pytest_cache", "pytest-cache-files-*"]
+norecursedirs = [".venv", ".pytest_cache", ".pytest-tmp", "pytest-cache-files", "pytest-cache-files-*"]

@@ -1,6 +1,7 @@
 import pytest
 
 from arqp import Packet, PacketType, Priority, decode_packet, encode_packet
+from arqp.connection import ARQPConnection
 from arqp.packet import _pack_header
 from arqp.security import (
     CLIENT_TO_SERVER,
@@ -73,3 +74,43 @@ def test_hmac_and_aead_packet_modes_both_roundtrip():
 
     assert hmac_out.payload == packet.payload
     assert aead_out.payload == packet.payload
+
+
+def test_aead_connection_uses_shared_key_from_environment(monkeypatch):
+    monkeypatch.setenv("ARQP_SHARED_KEY", "0123456789abcdef0123456789abcdef")
+    sender = ARQPConnection(
+        transport=None,
+        connection_id=123,
+        security_mode=SecurityMode.AEAD,
+        tx_direction_id=CLIENT_TO_SERVER,
+        rx_direction_id=SERVER_TO_CLIENT,
+    )
+    receiver = ARQPConnection(
+        transport=None,
+        connection_id=123,
+        security_mode=SecurityMode.AEAD,
+        tx_direction_id=SERVER_TO_CLIENT,
+        rx_direction_id=CLIENT_TO_SERVER,
+    )
+    packet = Packet(PacketType.DATA, Priority.R2_PROTECTED, 123, 1, b"payload")
+
+    raw = encode_packet(packet, sender.secret_key, sender.security_mode, sender.tx_direction_id)
+    decoded = receiver.decode_incoming_packet(raw, sender.tx_direction_id)
+
+    assert sender.secret_key == b"0123456789abcdef0123456789abcdef"
+    assert receiver.secret_key == sender.secret_key
+    assert decoded.payload == packet.payload
+
+
+def test_aead_decode_requires_sender_direction_id(monkeypatch):
+    monkeypatch.setenv("ARQP_SHARED_KEY", "0123456789abcdef0123456789abcdef")
+    sender = ARQPConnection(None, connection_id=123, security_mode=SecurityMode.AEAD, tx_direction_id=CLIENT_TO_SERVER)
+    receiver = ARQPConnection(None, connection_id=123, security_mode=SecurityMode.AEAD)
+    packet = Packet(PacketType.DATA, Priority.R2_PROTECTED, 123, 1, b"direction-sensitive")
+    raw = encode_packet(packet, sender.secret_key, sender.security_mode, sender.tx_direction_id)
+
+    decoded = receiver.decode_incoming_packet(raw, CLIENT_TO_SERVER)
+
+    assert decoded.payload == packet.payload
+    with pytest.raises(Exception):
+        receiver.decode_incoming_packet(raw, SERVER_TO_CLIENT)

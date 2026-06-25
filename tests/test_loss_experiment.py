@@ -4,13 +4,18 @@ from pathlib import Path
 from arqp import SecurityMode
 
 
-def load_run_trial():
-    path = Path(__file__).resolve().parents[1] / "experiments" / "run_loss_experiment.py"
+def load_module(name: str):
+    path = Path(__file__).resolve().parents[1] / "experiments" / name
     spec = importlib.util.spec_from_file_location("run_loss_experiment", path)
     assert spec is not None
     assert spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    return module
+
+
+def load_run_trial():
+    module = load_module("run_loss_experiment.py")
     return module.run_trial
 
 
@@ -34,3 +39,15 @@ def test_loss_experiment_reports_data_and_control_counters():
     assert row["sent_control_packets"] > 0
     assert row["received_data_packets"] == row["expected_data_packets"]
     assert row["received_control_packets"] > 0
+
+
+def test_loss_experiment_aead_runs_with_shared_key(monkeypatch):
+    monkeypatch.setenv("ARQP_SHARED_KEY", "0123456789abcdef0123456789abcdef")
+    module = load_module("run_loss_experiment.py")
+    output = Path("results/test_arqp_aead_loss_experiment.csv")
+
+    rows = module.run_experiment([0.3], 2, SecurityMode.AEAD, output)
+
+    assert len(rows) == 1
+    assert rows[0]["sent_packets"] > 0
+    assert rows[0]["auth_failed_packets"] == 0

@@ -6,11 +6,14 @@ import socket
 import sys
 from pathlib import Path
 
+from cryptography.exceptions import InvalidTag
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from arqp import ARQPConnection, PacketType, Priority, SecurityMode, decode_packet, encode_packet
-from arqp.constants import DEFAULT_SECRET_KEY, MAX_PACKET_SIZE
+from arqp import ARQPConnection, PacketType, Priority, SecurityMode
+from arqp.constants import MAX_PACKET_SIZE
+from arqp.security import CLIENT_TO_SERVER, SERVER_TO_CLIENT
 from arqp.transport.base import Address, Transport
 from common import DEFAULT_DROP_RATES, PAYLOADS, PRIORITY_NAMES, write_csv
 
@@ -32,6 +35,21 @@ class MemoryTransport(Transport):
         return
 
 
+def safe_decode_for_experiment(
+    conn: ARQPConnection,
+    raw: bytes,
+    sender_direction_id: int,
+    verbose: bool = False,
+):
+    try:
+        return conn.decode_incoming_packet(raw, sender_direction_id)
+    except (InvalidTag, ValueError):
+        conn.metrics.on_auth_failed()
+        if verbose:
+            print(f"auth-fail action=drop direction_id={sender_direction_id}")
+        return None
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
     parser.add_argument("--security", choices=["none", "hmac", "aead"], default="hmac")
@@ -51,6 +69,8 @@ def run_trial(drop_rate: float, security_mode: SecurityMode, seed: int, verbose:
         server_transport,
         connection_id=123,
         security_mode=security_mode,
+        tx_direction_id=SERVER_TO_CLIENT,
+        rx_direction_id=CLIENT_TO_SERVER,
         fec_debug_side="test" if verbose else None,
     )
 
@@ -63,7 +83,9 @@ def run_trial(drop_rate: float, security_mode: SecurityMode, seed: int, verbose:
     server.metrics.set_expected_data_packets(expected_client_data)
     delivered_to_server = []
     for raw, addr in client_transport.sent:
-        packet = decode_packet(raw, DEFAULT_SECRET_KEY, client.security_mode, client.tx_direction_id)
+        packet = safe_decode_for_experiment(server, raw, client.tx_direction_id, verbose)
+        if packet is None:
+            continue
         if packet.packet_type == PacketType.DATA and rng.random() < drop_rate:
             if verbose:
                 print(f"drop-test type=DATA seq={packet.seq} reason=random")
@@ -86,7 +108,9 @@ def run_trial(drop_rate: float, security_mode: SecurityMode, seed: int, verbose:
 
     delivered_to_client = 0
     for raw, addr in server_transport.sent:
-        packet = decode_packet(raw, DEFAULT_SECRET_KEY, server.security_mode, server.tx_direction_id)
+        packet = safe_decode_for_experiment(client, raw, server.tx_direction_id, verbose)
+        if packet is None:
+            continue
         if packet.packet_type == PacketType.DATA:
             delivered_to_client += 1
 
@@ -108,6 +132,7 @@ def run_trial(drop_rate: float, security_mode: SecurityMode, seed: int, verbose:
         "sent_control_packets": metrics.sent_control_packets + client_metrics.sent_control_packets,
         "received_data_packets": metrics.received_data_packets + client_metrics.received_data_packets,
         "received_control_packets": metrics.received_control_packets + client_metrics.received_control_packets,
+        "auth_failed_packets": metrics.auth_failed_packets + client_metrics.auth_failed_packets,
         "raw_loss_rate": metrics.raw_loss_rate,
         "recovered_loss_rate": metrics.recovered_loss_rate,
         "final_loss_rate": metrics.final_loss_rate,
@@ -135,6 +160,7 @@ FIELDS = [
     "sent_control_packets",
     "received_data_packets",
     "received_control_packets",
+    "auth_failed_packets",
     "raw_loss_rate",
     "recovered_loss_rate",
     "final_loss_rate",

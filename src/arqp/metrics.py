@@ -31,6 +31,9 @@ class MetricsTracker:
         elif packet_type is not None:
             self.metrics.received_control_packets += 1
 
+    def on_auth_failed(self) -> None:
+        self.metrics.auth_failed_packets += 1
+
     def on_rtt_sample(self, rtt_ms: float) -> None:
         alpha = 0.125
         prev = self.metrics.smoothed_rtt_ms

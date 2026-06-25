@@ -26,6 +26,7 @@ class NetworkMetrics:
     sent_control_packets: int = 0
     received_data_packets: int = 0
     received_control_packets: int = 0
+    auth_failed_packets: int = 0
     retransmitted_packets: int = 0
     fec_packets: int = 0
     expected_data_packets: int = 0
