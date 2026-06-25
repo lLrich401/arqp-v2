@@ -18,6 +18,9 @@ SUMMARY_FIELDS = [
     "drop_rate",
     "arqp_final_loss_rate",
     "udp_final_loss_rate",
+    "true_final_loss_rate",
+    "detected_loss_rate",
+    "recovery_fail_rate",
     "arqp_raw_loss_rate",
     "udp_raw_loss_rate",
     "arqp_critical_delivery_rate",
@@ -27,6 +30,8 @@ SUMMARY_FIELDS = [
     "udp_overhead_ratio",
     "tcp_overhead_estimate",
     "arqp_recovery_success_count",
+    "r2_true_final_loss_rate",
+    "r3_true_final_loss_rate",
     "tcp_average_latency_ms",
     "tcp_p95_latency_ms",
 ]
@@ -62,8 +67,11 @@ def build_summary(
         summary.append(
             {
                 "drop_rate": drop_rate,
-                "arqp_final_loss_rate": arqp_row.get("final_loss_rate", 0.0),
+                "arqp_final_loss_rate": arqp_row.get("true_final_loss_rate", arqp_row.get("final_loss_rate", 0.0)),
                 "udp_final_loss_rate": udp_row.get("final_loss_rate", 0.0),
+                "true_final_loss_rate": arqp_row.get("true_final_loss_rate", arqp_row.get("final_loss_rate", 0.0)),
+                "detected_loss_rate": arqp_row.get("detected_loss_rate", arqp_row.get("raw_loss_rate", 0.0)),
+                "recovery_fail_rate": arqp_row.get("recovery_fail_rate", 0.0),
                 "arqp_raw_loss_rate": arqp_row.get("raw_loss_rate", 0.0),
                 "udp_raw_loss_rate": udp_row.get("raw_loss_rate", 0.0),
                 "arqp_critical_delivery_rate": arqp_row.get("critical_delivery_rate", 0.0),
@@ -73,6 +81,8 @@ def build_summary(
                 "udp_overhead_ratio": udp_row.get("overhead_ratio", 0.0),
                 "tcp_overhead_estimate": tcp_row.get("overhead_estimate", 0.0),
                 "arqp_recovery_success_count": arqp_row.get("recovery_success_count", 0.0),
+                "r2_true_final_loss_rate": arqp_row.get("r2_true_final_loss_rate", 0.0),
+                "r3_true_final_loss_rate": arqp_row.get("r3_true_final_loss_rate", 0.0),
                 "tcp_average_latency_ms": tcp_row.get("average_latency_ms", 0.0),
                 "tcp_p95_latency_ms": tcp_row.get("p95_latency_ms", 0.0),
             }

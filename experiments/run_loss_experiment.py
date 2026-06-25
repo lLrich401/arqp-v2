@@ -116,26 +116,52 @@ def run_trial(drop_rate: float, security_mode: SecurityMode, seed: int, verbose:
 
     metrics = server.metrics.metrics
     client_metrics = client.metrics.metrics
+    delivered_data_packets = [
+        packet for packet in delivered_to_server
+        if packet.packet_type == PacketType.DATA
+    ]
+    expected_data_packets = len(PAYLOADS)
+    delivered_data_count = len(delivered_data_packets)
+    expected_r2_packets = sum(1 for priority in priorities if priority == Priority.R2_PROTECTED)
+    delivered_r2_packets = sum(1 for packet in delivered_data_packets if packet.priority == Priority.R2_PROTECTED)
+    expected_r3_packets = sum(1 for priority in priorities if priority == Priority.R3_CRITICAL)
+    delivered_r3_packets = sum(1 for packet in delivered_data_packets if packet.priority == Priority.R3_CRITICAL)
+    true_final_loss_rate = 1 - (delivered_data_count / expected_data_packets if expected_data_packets else 1.0)
+    r2_delivery_rate = delivered_r2_packets / expected_r2_packets if expected_r2_packets else 1.0
+    r3_delivery_rate = delivered_r3_packets / expected_r3_packets if expected_r3_packets else 1.0
     total_payload_bytes = metrics.payload_bytes + client.metrics.metrics.payload_bytes
     total_overhead_bytes = metrics.overhead_bytes + client.metrics.metrics.overhead_bytes
     total_bytes = total_payload_bytes + total_overhead_bytes
     critical_sent = sum(1 for priority in priorities if priority in {Priority.R2_PROTECTED, Priority.R3_CRITICAL})
-    critical_received = sum(1 for packet in delivered_to_server if packet.packet_type == PacketType.DATA and packet.priority in {Priority.R2_PROTECTED, Priority.R3_CRITICAL})
+    critical_received = sum(1 for packet in delivered_data_packets if packet.priority in {Priority.R2_PROTECTED, Priority.R3_CRITICAL})
     return {
         "sent_packets": metrics.sent_packets + client.metrics.metrics.sent_packets,
         "received_packets": metrics.received_packets + client.metrics.metrics.received_packets,
-        "expected_data_packets": metrics.expected_data_packets,
+        "expected_data_packets": expected_data_packets,
+        "delivered_data_packets": delivered_data_count,
         "detected_missing_data_count": metrics.detected_missing_data_count,
         "recovered_data_count": metrics.recovered_data_count,
         "unrecovered_data_count": metrics.unrecovered_data_count,
+        "expected_r3_packets": expected_r3_packets,
+        "delivered_r3_packets": delivered_r3_packets,
+        "r3_delivery_rate": r3_delivery_rate,
+        "r3_true_final_loss_rate": 1 - r3_delivery_rate,
+        "expected_r2_packets": expected_r2_packets,
+        "delivered_r2_packets": delivered_r2_packets,
+        "r2_delivery_rate": r2_delivery_rate,
+        "r2_true_final_loss_rate": 1 - r2_delivery_rate,
         "sent_data_packets": metrics.sent_data_packets + client_metrics.sent_data_packets,
         "sent_control_packets": metrics.sent_control_packets + client_metrics.sent_control_packets,
         "received_data_packets": metrics.received_data_packets + client_metrics.received_data_packets,
         "received_control_packets": metrics.received_control_packets + client_metrics.received_control_packets,
         "auth_failed_packets": metrics.auth_failed_packets + client_metrics.auth_failed_packets,
+        "detected_loss_rate": metrics.raw_loss_rate,
         "raw_loss_rate": metrics.raw_loss_rate,
         "recovered_loss_rate": metrics.recovered_loss_rate,
-        "final_loss_rate": metrics.final_loss_rate,
+        "recovery_fail_rate": metrics.final_loss_rate,
+        "detected_final_loss_rate": metrics.final_loss_rate,
+        "true_final_loss_rate": true_final_loss_rate,
+        "final_loss_rate": true_final_loss_rate,
         "fec_packets": metrics.fec_packets + client.metrics.metrics.fec_packets,
         "retransmitted_packets": metrics.retransmitted_packets + client.metrics.metrics.retransmitted_packets,
         "recovery_success_count": metrics.recovery_success_count,
@@ -153,16 +179,29 @@ FIELDS = [
     "sent_packets",
     "received_packets",
     "expected_data_packets",
+    "delivered_data_packets",
     "detected_missing_data_count",
     "recovered_data_count",
     "unrecovered_data_count",
+    "expected_r3_packets",
+    "delivered_r3_packets",
+    "r3_delivery_rate",
+    "r3_true_final_loss_rate",
+    "expected_r2_packets",
+    "delivered_r2_packets",
+    "r2_delivery_rate",
+    "r2_true_final_loss_rate",
     "sent_data_packets",
     "sent_control_packets",
     "received_data_packets",
     "received_control_packets",
     "auth_failed_packets",
+    "detected_loss_rate",
     "raw_loss_rate",
     "recovered_loss_rate",
+    "recovery_fail_rate",
+    "detected_final_loss_rate",
+    "true_final_loss_rate",
     "final_loss_rate",
     "fec_packets",
     "retransmitted_packets",

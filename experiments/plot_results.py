@@ -49,14 +49,24 @@ def main() -> None:
 
     save_line_plot(
         RESULTS_DIR / "final_loss_rate.png",
-        "Raw Loss vs Final Loss",
+        "Detected Loss vs Recovery Failure",
         x,
         [
-            ("ARQP raw loss", series(arqp_rows, "raw_loss_rate")),
-            ("ARQP final loss", series(arqp_rows, "final_loss_rate")),
+            ("ARQP detected loss", series(arqp_rows, "detected_loss_rate")),
+            ("ARQP recovery fail rate", series(arqp_rows, "recovery_fail_rate")),
             ("UDP final loss", series(udp_rows, "final_loss_rate")),
         ],
         "loss rate",
+    )
+    save_line_plot(
+        RESULTS_DIR / "true_final_loss_rate.png",
+        "True Final Loss Rate",
+        x,
+        [
+            ("ARQP-v2", series(summary_rows, "true_final_loss_rate")),
+            ("UDP", series(udp_rows, "true_final_loss_rate")),
+        ],
+        "true final loss rate",
     )
     save_line_plot(
         RESULTS_DIR / "critical_delivery_rate.png",
@@ -92,6 +102,7 @@ def main() -> None:
 
     for filename in [
         "final_loss_rate.png",
+        "true_final_loss_rate.png",
         "critical_delivery_rate.png",
         "overhead_ratio.png",
         "recovery_success.png",

@@ -29,6 +29,7 @@ results/*
 !results/tcp_results.csv
 !results/summary.csv
 !results/final_loss_rate.png
+!results/true_final_loss_rate.png
 !results/critical_delivery_rate.png
 !results/overhead_ratio.png
 !results/recovery_success.png

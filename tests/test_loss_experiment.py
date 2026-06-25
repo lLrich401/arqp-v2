@@ -51,3 +51,24 @@ def test_loss_experiment_aead_runs_with_shared_key(monkeypatch):
     assert len(rows) == 1
     assert rows[0]["sent_packets"] > 0
     assert rows[0]["auth_failed_packets"] == 0
+
+
+def test_true_final_loss_rate_matches_delivery_rate_at_high_loss():
+    run_trial = load_run_trial()
+    row = run_trial(0.8, SecurityMode.HMAC, seed=1)
+
+    assert 0.0 <= row["true_final_loss_rate"] <= 1.0
+    assert 0.0 <= row["critical_delivery_rate"] <= 1.0
+    assert row["true_final_loss_rate"] == 1 - (row["delivered_data_packets"] / row["expected_data_packets"])
+    assert row["r2_true_final_loss_rate"] == 1 - row["r2_delivery_rate"]
+
+
+def test_true_final_loss_rate_generally_increases_with_drop_rate():
+    run_trial = load_run_trial()
+    low_rows = [run_trial(0.3, SecurityMode.HMAC, seed=seed) for seed in range(20)]
+    high_rows = [run_trial(0.8, SecurityMode.HMAC, seed=seed) for seed in range(20)]
+
+    low_avg = sum(row["true_final_loss_rate"] for row in low_rows) / len(low_rows)
+    high_avg = sum(row["true_final_loss_rate"] for row in high_rows) / len(high_rows)
+
+    assert high_avg > low_avg

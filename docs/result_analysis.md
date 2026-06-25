@@ -12,7 +12,15 @@ The main comparison is between ARQP-v2 and a UDP baseline under the same payload
 
 As `drop_rate` increases, the UDP `final_loss_rate` increases. This is expected because the UDP baseline has no recovery path. A dropped DATA packet is simply missing at the receiver.
 
-ARQP-v2 also observes raw loss as drop rate increases, but it reduces the remaining `final_loss_rate` through R2 FEC recovery and delayed NACK fallback. The summary output shows ARQP-v2 keeping final loss lower than UDP across nonzero drop rates.
+ARQP-v2 reports both detected loss and true final loss:
+
+- `detected_loss_rate`: receiver-observed sequence gaps.
+- `recovery_fail_rate`: detected losses that still timed out into NACK/failure.
+- `true_final_loss_rate`: actual delivery failure, computed as `1 - delivered_data_packets / expected_data_packets`.
+
+At high drop rates, sequence-gap based detected loss can underestimate actual loss because trailing packet loss and long consecutive loss ranges may never produce a later packet that reveals the gap. For that reason, the main performance metric is `true_final_loss_rate`, interpreted together with `critical_delivery_rate`.
+
+ARQP-v2 also observes raw loss as drop rate increases, but it reduces the remaining true final loss through R2 FEC recovery and delayed NACK fallback. The summary output shows ARQP-v2 keeping true final loss lower than UDP across nonzero drop rates.
 
 ## Critical Delivery
 
@@ -36,7 +44,7 @@ UDP has lower overhead because it has no recovery metadata and no protocol-level
 ARQP-v2 improves important packet stability compared with UDP by using bandwidth for priority-aware recovery. The core finding is:
 
 ```text
-ARQP-v2 lowers final_loss_rate and preserves critical_delivery_rate better than UDP,
+ARQP-v2 lowers true_final_loss_rate and preserves critical_delivery_rate better than UDP,
 at the cost of additional overhead_ratio.
 ```
 

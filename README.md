@@ -251,6 +251,7 @@ Generated graph files:
 
 ```text
 results/final_loss_rate.png
+results/true_final_loss_rate.png
 results/critical_delivery_rate.png
 results/overhead_ratio.png
 results/recovery_success.png
@@ -288,6 +289,8 @@ If these files are missing, run `python experiments/plot_results.py` after gener
 
 ![Final Loss Rate](results/final_loss_rate.png)
 
+![True Final Loss Rate](results/true_final_loss_rate.png)
+
 ![Critical Delivery Rate](results/critical_delivery_rate.png)
 
 ![Overhead Ratio](results/overhead_ratio.png)
@@ -303,7 +306,10 @@ Important columns:
 | Column | Meaning |
 | --- | --- |
 | `raw_loss_rate` | DATA sequence gaps observed before recovery |
-| `final_loss_rate` | loss remaining after FEC/NACK handling |
+| `detected_loss_rate` | receiver-observed sequence gap loss |
+| `recovery_fail_rate` | detected losses that still timed out into NACK/failure |
+| `true_final_loss_rate` | actual delivery failure rate: `1 - delivered_data_packets / expected_data_packets` |
+| `final_loss_rate` | kept for compatibility; in current experiment output this follows `true_final_loss_rate` |
 | `critical_delivery_rate` | delivery rate for important traffic |
 | `overhead_ratio` | protocol overhead relative to total transmitted bytes |
 | `recovery_success_count` | average FEC recoveries per trial |
@@ -311,6 +317,8 @@ Important columns:
 The expected research result is not zero overhead.
 
 ARQP-v2 spends additional bandwidth to improve important packet delivery. The experiment checks whether that cost reduces final loss compared with plain UDP.
+
+In high-loss environments, sequence-gap based detected loss can underestimate actual delivery failure when trailing packets or long consecutive ranges disappear before the receiver can observe later sequence numbers. For performance evaluation, use `true_final_loss_rate` together with `critical_delivery_rate`.
 
 Summary:
 
