@@ -46,19 +46,21 @@ Rules:
 
 - Packets from different priorities are never mixed in one FEC group.
 - R3_CRITICAL uses ACK-based retransmission first and is not a default FEC target.
-- R2_PROTECTED is protected by default with `k=4`.
+- R2_PROTECTED is protected with `k=4` and adaptive `m=1..2`.
 - R1_FRESH is protected only when `loss_rate >= 0.05`, with `k=3`.
 - R0_DISPOSABLE is excluded from FEC.
-- FEC overhead is capped at 25%.
-- Repair payloads are XOR values computed from original plaintext DATA payloads.
+- R2 FEC overhead is capped at 50%; R1 FEC overhead is capped at 25%.
+- Repair payloads are weighted parity values computed from original plaintext DATA payloads.
+- The first repair is XOR-compatible; later repairs use GF(256) coefficients.
+- Repair payloads include per-shard payload lengths and DATA sequence numbers.
 - Payloads with different lengths are XORed after zero padding to the longest payload length.
 
 Adaptive repair count:
 
 ```text
 m = ceil(k * loss_rate * safety_factor)
-minimum m = 1 only when FEC is enabled
-maximum m = ceil(k * 0.25)
+minimum m = priority policy minimum when FEC is enabled
+maximum m = ceil(k * priority max_overhead)
 ```
 
 ## NACK Rate Limiting
@@ -94,7 +96,7 @@ AEAD policy:
 AEAD nonce layout:
 
 ```text
-connection_nonce_prefix(4 bytes) + seq(4 bytes) + direction_id(4 bytes)
+BLAKE2s-96(connection_id(8 bytes) + seq(4 bytes) + direction_id(4 bytes))
 ```
 
 Direction IDs:
@@ -164,8 +166,9 @@ FEC packet received
 -> skip DATA loss tracking
 -> record as control packet
 -> group by (priority, fec_group_id)
--> parse repair payload metadata
--> try XOR recovery when exactly one shard is missing
+-> parse repair payload length and sequence metadata
+-> infer missing DATA seq values from missing FEC indexes when possible
+-> solve parity recovery when missing shard count <= available repair count
 ```
 
 FEC packets are control packets. Missing FEC sequence numbers do not generate NACK.
@@ -173,7 +176,7 @@ FEC packets are control packets. Missing FEC sequence numbers do not generate NA
 ### Recover-success delivery flow
 
 ```text
-one missing shard recovered
+one or more missing shards recovered
 -> trim recovered bytes using FEC length metadata
 -> create recovered DATA packet
 -> register recovered seq in receive window
@@ -189,16 +192,17 @@ Recovered DATA follows the same application delivery path as ordinary DATA, so a
 ### Recover-fail NACK flow
 
 ```text
-two or more missing shards, or insufficient metadata
--> XOR repair cannot recover
+more missing shards than available repairs, or insufficient metadata
+-> FEC cannot recover the full group
 -> keep pending NACK entries
 -> after fec_wait_ms, send NACK
 -> sender retransmits cached DATA when available
 -> increment unrecovered_data_count when NACK timeout is reached
+-> decrement unrecovered_data_count if retransmitted DATA later arrives
 -> update final_loss_rate
 ```
 
-This behavior makes the current XOR FEC design explicit: one missing shard can be recovered, while multi-loss groups require fallback.
+This behavior makes the current FEC boundary explicit: R2 can recover up to two missing shards with its default two repairs, while larger multi-loss groups require fallback.
 
 ## Binary Control Payloads
 

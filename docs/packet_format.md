@@ -43,4 +43,16 @@ AEAD mode keeps the header plaintext, uses the header as AAD, and encrypts only 
 
 ## FEC Metadata
 
-FEC repair payloads carry length metadata for each DATA shard in the group. This avoids using `rstrip(b"\x00")` and preserves binary payloads that legitimately end in null bytes.
+FEC repair payloads carry length and sequence metadata for each DATA shard in the group.
+
+```text
+magic           2 bytes
+count           1 byte
+payload_len[]   count * 2 bytes
+seq[]           count * 4 bytes
+xor_repair      variable
+```
+
+Length metadata avoids using `rstrip(b"\x00")` and preserves binary payloads that legitimately end in null bytes. Sequence metadata lets the receiver infer a missing trailing DATA shard even when no later DATA packet creates a normal sequence gap.
+
+The FEC packet header field `fec_index` identifies the repair index as `fec_index - fec_k`. Repair index `0` is XOR-compatible. Higher repair indexes use GF(256) weighted parity coefficients so that multiple repair packets can recover multiple missing DATA shards.

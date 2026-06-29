@@ -98,10 +98,11 @@ ARQP-v2 does not claim to be better than TCP in all cases. It focuses on realtim
 
 * UDP-based realtime transport prototype
 * Priority-based packet classes: `R3_CRITICAL`, `R2_PROTECTED`, `R1_FRESH`, `R0_DISPOSABLE`
-* `R2_PROTECTED` XOR FEC recovery
+* `R2_PROTECTED` weighted parity FEC recovery
 * Priority-isolated FEC groups
 * FEC group key: `(priority, fec_group_id)`
 * FEC payload length metadata
+* FEC shard sequence metadata for trailing-loss recovery
 * Binary payload preservation, including payloads ending in `\x00`
 * Pending NACK window: `max(20ms, smoothed_rtt_ms * 0.5)`
 * NACK cancellation after successful FEC recovery
@@ -155,9 +156,10 @@ R2 DATA packet is missing
 
 ```text
 R2 DATA group
--> XOR FEC repair packet generated
--> one missing DATA shard can be recovered
+-> weighted FEC repair packets generated
+-> up to two missing R2 DATA shards can be recovered in the default policy
 -> recovered payload is restored using length metadata
+-> missing sequence can be inferred from FEC metadata
 -> recovered DATA is delivered like normal DATA
 ```
 
@@ -229,7 +231,26 @@ If `ARQP_SHARED_KEY` is missing, examples use a development key and print a warn
 Run ARQP-v2, UDP baseline, and TCP baseline experiments:
 
 ```powershell
-python experiments/run_all_experiments.py --security hmac --trials 50 --drop-rates 0.0 0.05 0.1 0.2 0.3
+python experiments/run_all_experiments.py --security hmac --trials 50 --drop-rates 0.0 0.05 0.1 0.2 0.3 --loss-model random
+```
+
+Run the same experiment with a burst loss model:
+
+```powershell
+python experiments/run_all_experiments.py --security hmac --trials 50 --drop-rates 0.0 0.05 0.1 0.2 0.3 --loss-model burst --results-dir results/burst
+```
+
+Run traffic mix experiments with different `R2_PROTECTED` ratios:
+
+```powershell
+python experiments/traffic_mix_experiment.py --security hmac --trials 50 --drop-rates 0.1 0.2 0.3 --r2-ratios 0.25 0.5 0.75
+```
+
+Update the English and Korean README result tables from `results/summary.csv`:
+
+```powershell
+python experiments/update_readme_results.py --readme README.md --summary results/summary.csv --language en
+python experiments/update_readme_results.py --readme README.ko.md --summary results/summary.csv --language ko
 ```
 
 Generated CSV files:
@@ -239,6 +260,8 @@ results/arqp_results.csv
 results/udp_results.csv
 results/tcp_results.csv
 results/summary.csv
+results/burst/summary.csv
+results/traffic_mix_results.csv
 ```
 
 Generate graphs:
@@ -266,20 +289,24 @@ If these files are missing, run `run_all_experiments.py` first and then run `plo
 The following result was produced with:
 
 ```powershell
-python experiments/run_all_experiments.py --security hmac --trials 50 --drop-rates 0.0 0.05 0.1 0.2 0.3
+python experiments/run_all_experiments.py --security hmac --trials 50 --drop-rates 0.0 0.05 0.1 0.2 0.3 --loss-model random
 ```
 
+<!-- arqp-results:start -->
 | drop_rate | ARQP-v2 final loss | UDP final loss | ARQP-v2 critical delivery | UDP critical delivery | ARQP-v2 overhead ratio |
 | --------: | -----------------: | -------------: | ------------------------: | --------------------: | ---------------------: |
-| 0.00 | 0.0000 | 0.0000 | 1.0000 | 1.0000 | 0.6750 |
-| 0.05 | 0.0000 | 0.0550 | 0.9700 | 0.9300 | 0.6778 |
-| 0.10 | 0.0075 | 0.1025 | 0.9450 | 0.8750 | 0.6807 |
-| 0.20 | 0.0525 | 0.2175 | 0.8300 | 0.7650 | 0.6895 |
-| 0.30 | 0.0875 | 0.3225 | 0.7100 | 0.6600 | 0.6974 |
+| 0.00 | 0.0000 | 0.0000 | 1.0000 | 1.0000 | 0.7370 |
+| 0.05 | 0.0100 | 0.0550 | 1.0000 | 0.9300 | 0.7593 |
+| 0.10 | 0.0200 | 0.1025 | 0.9900 | 0.8750 | 0.7652 |
+| 0.20 | 0.0750 | 0.2175 | 0.9950 | 0.7650 | 0.7943 |
+| 0.30 | 0.1050 | 0.3225 | 0.9700 | 0.6600 | 0.8047 |
+<!-- arqp-results:end -->
 
 In the simulated lossy environment, ARQP-v2 reduced final packet loss compared with the UDP baseline across all tested non-zero drop rates.
 
-The tradeoff is overhead. ARQP-v2 uses additional bytes for headers, ACK/NACK control, FEC repair packets, and optional security metadata.
+At 30% simulated DATA loss, ARQP-v2 reduced final loss from `0.3225` to `0.1050` and improved critical delivery from `0.6600` to `0.9700` compared with the UDP baseline.
+
+The tradeoff is overhead. ARQP-v2 uses additional bytes for headers, ACK/NACK control, FEC repair packets, FEC metadata, retransmission attempts, and optional security metadata.
 
 ---
 
@@ -307,18 +334,20 @@ Important columns:
 | --- | --- |
 | `raw_loss_rate` | DATA sequence gaps observed before recovery |
 | `detected_loss_rate` | receiver-observed sequence gap loss |
-| `recovery_fail_rate` | detected losses that still timed out into NACK/failure |
+| `recovery_fail_rate` | detected losses still unrecovered after FEC/NACK processing |
 | `true_final_loss_rate` | actual delivery failure rate: `1 - delivered_data_packets / expected_data_packets` |
 | `final_loss_rate` | kept for compatibility; in current experiment output this follows `true_final_loss_rate` |
 | `critical_delivery_rate` | delivery rate for important traffic |
 | `overhead_ratio` | protocol overhead relative to total transmitted bytes |
 | `recovery_success_count` | average FEC recoveries per trial |
+| `average_delivery_latency_ms` | simulated average DATA delivery latency |
+| `p95_delivery_latency_ms` | simulated p95 DATA delivery latency |
 
 The expected research result is not zero overhead.
 
 ARQP-v2 spends additional bandwidth to improve important packet delivery. The experiment checks whether that cost reduces final loss compared with plain UDP.
 
-In high-loss environments, sequence-gap based detected loss can underestimate actual delivery failure when trailing packets or long consecutive ranges disappear before the receiver can observe later sequence numbers. For performance evaluation, use `true_final_loss_rate` together with `critical_delivery_rate`.
+FEC repair packets include per-shard sequence metadata, so a trailing missing R2 shard can be inferred even when no later DATA packet creates a normal sequence gap. R2 uses adaptive weighted parity repairs: low estimated loss emits fewer repairs, while higher estimated loss emits two repairs and can recover up to two missing shards per group when both repairs arrive. Longer consecutive loss ranges can still exceed FEC capacity, so performance evaluation should use `true_final_loss_rate` together with `critical_delivery_rate`.
 
 Summary:
 
@@ -344,14 +373,14 @@ See `docs/limitations.md`.
 
 Short version:
 
-* XOR FEC is strongest for one loss per FEC group.
-* Multiple losses in one group are not fully recoverable by the current FEC scheme.
+* Default R2 FEC can recover up to two lost DATA shards per group when both repair packets arrive.
+* Multiple losses beyond available repair count are not fully recoverable by the current FEC scheme.
 * High drop-rate environments reduce recovery effectiveness.
 * Experiments use local packet loss simulation.
 * This is a research prototype, not a production transport.
 * Production-grade congestion control is not fully implemented.
 * QUIC DATAGRAM integration is future work.
-* Reed-Solomon, RaptorQ, or other advanced FEC schemes are future work.
+* Larger Reed-Solomon, RaptorQ, or other advanced FEC schemes are future work.
 * Large-scale multi-client validation is future work.
 * Real wide-area network deployment testing is future work.
 
@@ -384,7 +413,7 @@ pytest
 Expected result:
 
 ```text
-49 passed
+71 passed
 ```
 
 ---

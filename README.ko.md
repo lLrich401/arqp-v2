@@ -2,173 +2,124 @@
 
 [English](README.md) | [한국어](README.ko.md)
 
-**ARQP-v2**는 UDP 위에서 동작하는 priority-aware realtime transport 연구용 프로토타입입니다.
+ARQP-v2는 UDP 위에서 동작하는 실험용 신뢰성 전송 프로토콜입니다. 목표는 TCP처럼 모든 패킷을 같은 방식으로 보장하는 것이 아니라, 실시간 애플리케이션에서 중요한 데이터만 선택적으로 보호해 UDP 대비 확연히 낮은 최종 손실률을 만드는 것입니다.
 
-이 프로젝트는 다음 질문을 실험합니다.
+이 저장소에는 ARQP-v2 구현, UDP/TCP baseline, 손실 실험, burst 손실 모델, traffic mix 실험, 결과 CSV, 그래프 생성 스크립트, 테스트가 포함되어 있습니다.
 
-> 모든 패킷을 TCP처럼 완전 신뢰 전송으로 만들지 않으면서, 중요한 실시간 패킷의 최종 손실률을 줄일 수 있는가?
+## 현재 상태
 
-ARQP-v2는 packet priority class, XOR 기반 FEC, delayed NACK fallback, recovered DATA delivery, optional payload security를 결합합니다.
-저장소에는 ARQP-v2 구현, UDP/TCP baseline, CSV 실험 결과, 그래프 생성 스크립트, 테스트가 포함되어 있습니다.
+ARQP-v2는 프로토타입입니다. 실제 네트워크 배포용 라이브러리라기보다 아래 질문을 검증하기 위한 연구/실험 코드입니다.
 
----
+* UDP처럼 낮은 지연을 유지할 수 있는가
+* 중요한 메시지에만 선택적으로 신뢰성을 줄 수 있는가
+* NACK 재전송과 FEC를 함께 사용해 UDP보다 최종 손실을 줄일 수 있는가
+* 보호 비용이 오버헤드와 지연으로 얼마나 나타나는가
 
-## Project Status
+현재 실험 결과에서는 `drop_rate=0.30` random loss 조건에서 ARQP-v2 최종 손실률이 `0.1050`, UDP 최종 손실률이 `0.3225`로 측정됩니다. 동일 조건에서 중요 데이터 전달률은 ARQP-v2 `0.9700`, UDP `0.6600`입니다.
 
-ARQP-v2는 현재 **v1.0-research prototype** 상태입니다.
+## 문제
 
-이 프로젝트는 TCP, QUIC, 또는 production transport protocol을 대체하려는 목적이 아닙니다.
-대신 다음 연구 아이디어를 검증합니다.
+순수 UDP는 지연이 낮지만 손실을 복구하지 않습니다. 반대로 TCP는 전송 보장은 강하지만 모든 바이트를 순서대로 복구하므로, 일부 손실이 전체 스트림 지연으로 번질 수 있습니다.
 
-> Priority-aware recovery는 plain UDP보다 중요한 실시간 패킷의 최종 손실률을 낮출 수 있으며, 모든 패킷을 완전 신뢰 전송으로 처리하지 않아도 된다.
+ARQP-v2는 이 사이를 겨냥합니다.
 
----
+* 덜 중요한 데이터는 UDP처럼 빠르게 보냅니다.
+* 중요한 데이터는 NACK 재전송과 FEC로 추가 보호합니다.
+* 우선순위별 정책으로 손실률, 오버헤드, 지연의 균형을 조절합니다.
 
-## Problem
+## 설계 목표
 
-실시간 애플리케이션에는 보통 여러 종류의 traffic이 섞여 있습니다.
+| 목표 | 설명 |
+| --- | --- |
+| 낮은 지연 | UDP 기반 전송을 유지하고, 복구는 필요한 데이터에만 적용합니다. |
+| 선택적 신뢰성 | `R0`, `R1`, `R2`, `R3` 우선순위로 보호 수준을 분리합니다. |
+| UDP 대비 명확한 개선 | 최종 손실률과 중요 데이터 전달률을 UDP baseline과 같은 조건에서 비교합니다. |
+| 측정 가능한 비용 | FEC, ACK/NACK, 재전송 비용을 오버헤드 지표로 분리합니다. |
+| 재현 가능한 실험 | random loss, burst loss, traffic mix 실험을 CSV와 그래프로 남깁니다. |
 
-* 가능한 한 도착해야 하는 critical state
-* 가벼운 복구가 유용한 protected realtime data
-* 오래되면 가치가 떨어지는 fresh state
-* 손실을 허용할 수 있는 disposable update
-
-Plain UDP는 latency가 낮지만 packet loss를 복구하지 않습니다.
-TCP는 byte stream을 신뢰성 있게 전달하지만, retransmission과 strict ordering 때문에 실시간 상태 동기화에서는 latency가 커질 수 있습니다.
-
-ARQP-v2는 그 중간 지점을 목표로 합니다.
-
-> 중요한 패킷은 보호하고, 가치가 낮은 복구는 피하며, 그 과정에서 발생하는 overhead cost를 명시적으로 측정한다.
-
----
-
-## Design Goal
-
-ARQP-v2는 하나의 핵심 아이디어를 기준으로 설계되었습니다.
-
-> 모든 패킷이 같은 신뢰성을 필요로 하지는 않는다.
-
-ARQP-v2는 모든 패킷을 동일하게 처리하지 않고, traffic priority에 따라 서로 다른 recovery policy를 적용합니다.
-
-| Priority | Name | Purpose | Recovery Policy |
-| --- | --- | --- | --- |
-| `R3_CRITICAL` | Critical Reliable | control, session, critical commands | reliable handling / ACK-oriented |
-| `R2_PROTECTED` | Protected Realtime | important realtime state | FEC + delayed NACK fallback |
-| `R1_FRESH` | Fresh Realtime | old data becomes stale | usually no recovery |
-| `R0_DISPOSABLE` | Disposable | low-value updates | loss accepted |
-
-주요 연구 대상은 `R2_PROTECTED` traffic입니다.
-
----
-
-## TCP / UDP / ARQP-v2 Comparison
+## TCP / UDP / ARQP-v2 비교
 
 ### UDP Baseline
 
-* 낮은 latency
-* 단순한 packet delivery
-* built-in recovery 없음
-* packet loss가 그대로 final loss가 됨
+UDP baseline은 같은 payload와 같은 손실 모델을 사용하지만 복구를 하지 않습니다. 따라서 raw loss와 final loss가 거의 그대로 연결됩니다.
 
 ### TCP Baseline
 
-* reliable ordered byte-stream delivery
-* complete delivery에 강함
-* loss가 retransmission latency로 나타남
-* 오래된 realtime packet이 stale해지는 상황에는 덜 적합할 수 있음
+TCP baseline은 단순화된 추정 모델입니다. 전송 성공률은 높지만 재전송과 head-of-line blocking 비용을 지연 추정치에 반영합니다.
 
 ### ARQP-v2
 
-* UDP를 carrier로 사용
-* traffic을 priority로 분리
-* `R2_PROTECTED` packet에 FEC 적용
-* NACK 전송 전에 짧게 대기
-* FEC 성공 시 pending NACK 취소
-* 복구된 DATA를 application receive path로 전달
-* experiment output에 overhead ratio 표시
+ARQP-v2는 UDP 위에 아래 기능을 추가합니다.
 
-ARQP-v2는 모든 상황에서 TCP보다 낫다고 주장하지 않습니다.
-이 프로젝트는 full byte-stream reliability보다 selective reliability가 유용한 realtime packet recovery에 초점을 둡니다.
+* sequence number와 packet type
+* 우선순위 기반 reliability policy
+* HMAC 또는 AEAD 인증/암호화
+* ACK/NACK 기반 손실 감지와 재전송
+* R2 보호 데이터용 FEC repair shard
+* FEC 복구 실패 시 NACK fallback
+* data/control/overhead metrics
 
----
+## 핵심 기능
 
-## Core Features
+* UDP 기반 프로토타입 전송 계층
+* `R0_UNRELIABLE`, `R1_ACK_ONLY`, `R2_PROTECTED`, `R3_CRITICAL` 우선순위
+* R2 데이터용 weighted parity FEC
+* 적응형 FEC 정책: 기본 `k=4`, 손실률 추정에 따라 `m=1..2`
+* FEC repair payload v2 sequence metadata
+* 여러 shard 손실에 대한 FEC 복구
+* FEC가 부족할 때 pending NACK 기반 재전송
+* HMAC 인증 모드
+* AEAD 암호화 모드
+* random loss와 burst loss 실험
+* traffic mix 실험
+* 평균 지연과 p95 지연 측정
+* UDP/TCP baseline 비교
 
-* UDP 기반 realtime transport prototype
-* Priority 기반 packet class:
+## 프로토콜 흐름
 
-  * `R3_CRITICAL`
-  * `R2_PROTECTED`
-  * `R1_FRESH`
-  * `R0_DISPOSABLE`
-* `R2_PROTECTED` XOR FEC recovery
-* Priority-isolated FEC group
-* FEC group key: `(priority, fec_group_id)`
-* FEC payload length metadata
-* `\x00`로 끝나는 binary payload 보존
-* Pending NACK window:
-
-  * `max(20ms, smoothed_rtt_ms * 0.5)`
-* FEC recovery 성공 후 NACK cancellation
-* Recovered DATA application delivery
-* Binary ACK/NACK payload format
-* HMAC authentication mode
-* ChaCha20-Poly1305 AEAD payload encryption mode
-* 실험용 Lossy transport wrapper
-* UDP baseline experiment
-* TCP baseline experiment
-* CSV result generation
-* PNG graph generation
-* Pytest test suite
-
----
-
-## Protocol Flow
-
-### Normal DATA Flow
+### 일반 DATA 흐름
 
 ```text
-Application payload
--> ARQP packet creation
--> priority assignment
--> optional FEC group insertion
--> optional HMAC / AEAD security
--> UDP send
--> receiver parses packet
--> receiver validates security
--> receiver processes DATA
--> receiver sends ACK when required
--> application receives DATA
+sender
+  -> DATA(seq, priority, payload)
+receiver
+  -> validates auth
+  -> stores delivered DATA
+  -> sends ACK for reliable priorities
 ```
 
-### R2 Loss Recovery Flow
+### R2 손실 복구 흐름
 
 ```text
-R2 DATA packet is missing
--> receiver detects DATA sequence gap
--> receiver creates pending NACK
--> receiver waits for FEC repair packet
--> if FEC succeeds:
-     recover DATA
-     cancel pending NACK
-     deliver recovered DATA to application
--> if FEC fails or timeout occurs:
-     send NACK
+receiver detects missing sequence
+  -> waits for FEC repair shard
+  -> tries FEC recovery
+  -> sends NACK if FEC cannot recover
+sender
+  -> retransmits requested DATA when available
 ```
 
-### FEC Recovery Flow
+### FEC 복구 흐름
 
 ```text
-R2 DATA group
--> XOR FEC repair packet generated
--> one missing DATA shard can be recovered
--> recovered payload is restored using length metadata
--> recovered DATA is delivered like normal DATA
+R2 data group
+  data shards:   D0 D1 D2 D3
+  repair shards: P0 P1
+
+receiver has enough data/repair shards
+  -> solves missing shard payloads
+  -> restores missing DATA packets
 ```
 
----
+## 설치
 
-## Installation
+```bash
+python -m venv .venv
+.venv\Scripts\activate
+python -m pip install -e .[dev]
+```
+
+PowerShell에서 실행하는 경우:
 
 ```powershell
 python -m venv .venv
@@ -176,289 +127,181 @@ python -m venv .venv
 python -m pip install -e .[dev]
 ```
 
----
+## 로컬 데모
 
-## Run Local Demo
+서버:
 
-서버 실행:
-
-```powershell
-python examples/server.py --security hmac --host 127.0.0.1 --port 19007
+```bash
+python examples/server.py --host 127.0.0.1 --port 9999 --security hmac
 ```
 
-`R2_PROTECTED` DATA 하나를 manual drop하는 client 실행:
+클라이언트:
 
-```powershell
-python examples/client.py --security hmac --port 19007 --drop-data-seq 3
+```bash
+python examples/client.py --host 127.0.0.1 --port 9999 --security hmac
 ```
 
-예상 recovery 로그:
+AEAD 모드:
 
-```text
-recover-success priority=R2_PROTECTED missing_seq=3
-nack-cancel missing_seq=3 reason=fec_recovered
-received type=DATA payload=b'server-echo:arqp-random-999'
+```bash
+set ARQP_SHARED_KEY=0123456789abcdef0123456789abcdef
+python examples/server.py --security aead
+python examples/client.py --security aead
 ```
 
----
+## AEAD 모드
 
-## AEAD Mode
+AEAD 모드는 `ChaCha20Poly1305`를 사용합니다. `ARQP_SHARED_KEY`는 32바이트 key를 hex 또는 UTF-8 문자열로 제공합니다.
 
-ARQP-v2는 ChaCha20-Poly1305 AEAD payload encryption을 지원합니다.
-
-서버 실행:
-
-```powershell
-python examples/server.py --security aead --host 127.0.0.1 --port 19007
+```bash
+set ARQP_SHARED_KEY=0123456789abcdef0123456789abcdef
+python examples/client.py --security aead
 ```
 
-클라이언트 실행:
+nonce는 각 암호화 호출마다 생성되며 sequence number와 프로세스 로컬 카운터를 함께 사용합니다.
 
-```powershell
-python examples/client.py --security aead --port 19007 --drop-data-seq 3
+## 실험 실행
+
+기본 random loss 실험:
+
+```bash
+python experiments/run_all_experiments.py --security hmac --trials 50 --drop-rates 0.0 0.05 0.1 0.2 0.3 --loss-model random
 ```
 
-지원 security mode:
+burst loss 실험:
 
-```text
-none
-hmac
-aead
+```bash
+python experiments/run_all_experiments.py --security hmac --trials 50 --drop-rates 0.0 0.05 0.1 0.2 0.3 --loss-model burst --results-dir results/burst
 ```
 
-AEAD shared key 설정:
+traffic mix 실험:
 
-```powershell
-$env:ARQP_SHARED_KEY="your-32-byte-or-derived-secret"
+```bash
+python experiments/traffic_mix_experiment.py --security hmac --trials 50 --drop-rates 0.1 0.2 0.3 --r2-ratios 0.25 0.5 0.75
 ```
 
-`ARQP_SHARED_KEY`가 없으면 예제는 development key를 사용하고 warning을 출력합니다.
+README 결과 표 갱신:
 
----
-
-## Experiments
-
-ARQP-v2, UDP baseline, TCP baseline 실험 실행:
-
-```powershell
-python experiments/run_all_experiments.py --security hmac --trials 50 --drop-rates 0.0 0.05 0.1 0.2 0.3
+```bash
+python experiments/update_readme_results.py --readme README.md --summary results/summary.csv --language en
+python experiments/update_readme_results.py --readme README.ko.md --summary results/summary.csv --language ko
 ```
 
-생성되는 CSV 파일:
+그래프 생성:
+
+```bash
+python experiments/plot_results.py
+```
+
+생성되는 주요 결과 파일:
 
 ```text
 results/arqp_results.csv
 results/udp_results.csv
 results/tcp_results.csv
 results/summary.csv
-```
-
-그래프 생성:
-
-```powershell
-python experiments/plot_results.py
-```
-
-생성되는 그래프 파일:
-
-```text
+results/burst/summary.csv
+results/traffic_mix_results.csv
 results/final_loss_rate.png
+results/true_final_loss_rate.png
 results/critical_delivery_rate.png
 results/overhead_ratio.png
 results/recovery_success.png
 ```
 
-위 파일들이 없다면 먼저 `run_all_experiments.py`를 실행한 뒤 `plot_results.py`를 실행하세요.
+## 실험 요약
 
----
+아래 표는 다음 명령으로 생성한 `results/summary.csv` 기준입니다.
 
-## Experiment Summary
-
-아래 결과는 다음 명령으로 생성되었습니다.
-
-```powershell
-python experiments/run_all_experiments.py --security hmac --trials 50 --drop-rates 0.0 0.05 0.1 0.2 0.3
+```bash
+python experiments/run_all_experiments.py --security hmac --trials 50 --drop-rates 0.0 0.05 0.1 0.2 0.3 --loss-model random
 ```
 
-| drop_rate | ARQP-v2 final loss | UDP final loss | ARQP-v2 critical delivery | UDP critical delivery | ARQP-v2 overhead ratio |
+<!-- arqp-results-ko:start -->
+| drop_rate | ARQP-v2 최종 손실 | UDP 최종 손실 | ARQP-v2 중요 데이터 전달률 | UDP 중요 데이터 전달률 | ARQP-v2 오버헤드 비율 |
 | --------: | -----------------: | -------------: | ------------------------: | --------------------: | ---------------------: |
-|      0.00 |             0.0000 |         0.0000 |                    1.0000 |                1.0000 |                 0.6750 |
-|      0.05 |             0.0000 |         0.0550 |                    0.9700 |                0.9300 |                 0.6778 |
-|      0.10 |             0.0075 |         0.1025 |                    0.9450 |                0.8750 |                 0.6807 |
-|      0.20 |             0.0525 |         0.2175 |                    0.8300 |                0.7650 |                 0.6895 |
-|      0.30 |             0.0875 |         0.3225 |                    0.7100 |                0.6600 |                 0.6974 |
+| 0.00 | 0.0000 | 0.0000 | 1.0000 | 1.0000 | 0.7370 |
+| 0.05 | 0.0100 | 0.0550 | 1.0000 | 0.9300 | 0.7593 |
+| 0.10 | 0.0200 | 0.1025 | 0.9900 | 0.8750 | 0.7652 |
+| 0.20 | 0.0750 | 0.2175 | 0.9950 | 0.7650 | 0.7943 |
+| 0.30 | 0.1050 | 0.3225 | 0.9700 | 0.6600 | 0.8047 |
+<!-- arqp-results-ko:end -->
 
-Simulated lossy environment에서 ARQP-v2는 모든 non-zero drop rate에서 UDP baseline보다 final packet loss를 줄였습니다.
+## 결과 해석
 
-그 대가로 overhead가 존재합니다.
-ARQP-v2는 header, ACK/NACK control, FEC repair packet, optional security metadata에 추가 bytes를 사용합니다.
+`drop_rate=0.30`에서 ARQP-v2는 UDP보다 최종 손실률을 크게 낮춥니다. UDP는 손실된 DATA를 복구하지 않기 때문에 최종 손실률이 `0.3225`까지 올라가지만, ARQP-v2는 FEC와 NACK fallback으로 `0.1050`까지 줄입니다.
 
----
+중요 데이터 전달률 차이도 큽니다. 같은 조건에서 ARQP-v2는 `0.9700`, UDP는 `0.6600`입니다. 이 지표가 UDP와의 핵심 비교 지점입니다.
 
-## Result Interpretation
+비용은 오버헤드와 지연에 나타납니다. ARQP-v2는 ACK/NACK, FEC repair, 재전송 때문에 UDP보다 오버헤드가 높습니다. random loss 결과에서 `drop_rate=0.30`의 ARQP-v2 오버헤드 비율은 `0.8047`, UDP는 `0.6627`입니다. 평균 전달 지연은 ARQP-v2 `10.40ms`, UDP `6.56ms`로 측정됩니다.
 
-중요 column:
+따라서 ARQP-v2는 "모든 패킷을 가장 빠르게 보내는" 설계가 아니라 "중요한 패킷의 최종 전달률을 UDP보다 확실히 높이는" 설계입니다.
 
-| Column | Meaning |
-| --- | --- |
-| `raw_loss_rate` | recovery 전 관측된 DATA sequence gap |
-| `final_loss_rate` | FEC/NACK 처리 후에도 남은 loss |
-| `critical_delivery_rate` | 중요한 traffic의 delivery rate |
-| `overhead_ratio` | 전체 transmitted bytes 대비 protocol overhead |
-| `recovery_success_count` | trial당 평균 FEC recovery 횟수 |
+## 그래프
 
-이 연구에서 기대하는 결과는 overhead가 0인 것이 아닙니다.
+`experiments/plot_results.py` 실행 후 아래 그래프가 생성됩니다.
 
-ARQP-v2는 중요한 packet delivery를 개선하기 위해 추가 bandwidth를 사용합니다.
-실험은 그 비용이 plain UDP 대비 final loss 감소로 이어지는지를 확인합니다.
+* `results/final_loss_rate.png`
+* `results/true_final_loss_rate.png`
+* `results/critical_delivery_rate.png`
+* `results/overhead_ratio.png`
+* `results/recovery_success.png`
 
-요약:
+## 제한 사항
 
-> ARQP-v2는 중요한 패킷에 selective recovery를 적용해 final loss를 줄이며, 필요한 bandwidth overhead를 명시적으로 드러낸다.
+* 현재 코드는 연구/실험용 프로토타입입니다.
+* 실험은 로컬 packet loss simulation 기반입니다.
+* TCP baseline은 실제 kernel TCP stack 측정이 아니라 단순화된 추정 모델입니다.
+* congestion control, path MTU discovery, NAT traversal은 구현하지 않았습니다.
+* FEC 정책은 단순 adaptive heuristic입니다.
+* production-grade replay protection과 key rotation은 포함하지 않았습니다.
 
-보고서형 해석은 `docs/result_analysis.md`를 참고하세요.
-
----
-
-## TCP Baseline Note
-
-TCP와 ARQP-v2는 최적화 목표가 다릅니다.
-
-TCP는 reliable ordered byte-stream delivery를 제공합니다.
-ARQP-v2는 priority-classified datagram에 selective recovery를 제공합니다.
-
-따라서 TCP는 참고 기준으로 포함되며, packet-loss behavior의 직접 비교 대상은 UDP baseline입니다.
-
----
-
-## Limitations
-
-자세한 내용은 `docs/limitations.md`를 참고하세요.
-
-요약:
-
-* XOR FEC는 group당 1개 손실 복구에 강합니다.
-* 같은 group에서 여러 개가 손실되면 현재 FEC scheme으로 완전 복구하기 어렵습니다.
-* 높은 drop-rate 환경에서는 recovery effectiveness가 제한됩니다.
-* 실험은 local packet loss simulation 기반입니다.
-* 이 프로젝트는 production transport가 아니라 research prototype입니다.
-* Production-grade congestion control은 완전 구현되어 있지 않습니다.
-* QUIC DATAGRAM integration은 future work입니다.
-* Reed-Solomon, RaptorQ 등 advanced FEC는 future work입니다.
-* 대규모 multi-client validation은 future work입니다.
-* 실제 wide-area network deployment testing은 future work입니다.
-
-이 한계들은 숨겨진 가정이 아니라 의도적으로 설정한 연구 범위입니다.
-
----
-
-## Folder Structure
+## 폴더 구조
 
 ```text
-src/arqp/              Protocol implementation
-src/arqp/transport/    UDP transport and lossy transport wrappers
-examples/              Local client/server demos
-experiments/           ARQP, UDP, TCP experiments and plotting scripts
-docs/                  Protocol notes, result analysis, limitations
-tests/                 Pytest coverage
-results/               Generated CSV and PNG experiment outputs
+src/arqp/
+  connection.py
+  fec.py
+  fec_manager.py
+  metrics.py
+  packet.py
+  security.py
+
+experiments/
+  common.py
+  run_all_experiments.py
+  run_loss_experiment.py
+  udp_baseline.py
+  tcp_baseline.py
+  traffic_mix_experiment.py
+  update_readme_results.py
+  plot_results.py
+
+tests/
+results/
 ```
 
----
+## 테스트
 
-## Testing
-
-전체 테스트 실행:
-
-```powershell
+```bash
 pytest
 ```
 
-예상 결과:
+현재 기대 결과:
 
 ```text
-49 passed
+71 passed
 ```
 
----
+## 재현 체크리스트
 
-## Reproducibility Checklist
+* `pytest` 통과
+* random loss `run_all_experiments.py` 실행
+* burst loss `run_all_experiments.py` 실행
+* traffic mix 실험 실행
+* README 결과 표 갱신
+* 그래프 재생성
 
-공개 또는 제출 전에 확인할 항목:
+## 라이선스
 
-* `pytest` passes
-* `run_all_experiments.py` runs
-* `plot_results.py` runs
-* UDP baseline comparison is available
-* TCP baseline reference is available
-* `results/summary.csv` is generated
-* result graphs are generated
-* limitations are documented
-* README contains experiment results
-* license file exists
-
----
-
-## Release Notes
-
-권장 release tag:
-
-```text
-v1.0-research
-```
-
-이 release에는 다음이 포함됩니다.
-
-* ARQP-v2 protocol prototype
-* priority-aware packet handling
-* `R2_PROTECTED` FEC recovery
-* delayed NACK fallback
-* NACK cancellation after FEC success
-* recovered DATA delivery
-* HMAC security mode
-* AEAD security mode
-* UDP baseline experiment
-* TCP baseline experiment
-* CSV result output
-* PNG graph generation
-* pytest test coverage
-
----
-
-## License
-
-This project is released under the MIT License.
-
-```text
-MIT License
-
-Copyright (c) 2026 lLrich
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files, to deal in the Software
-without restriction, including without limitation the rights to use, copy,
-modify, merge, publish, distribute, sublicense, and/or sell copies of the
-Software, and to permit persons to whom the Software is furnished to do so,
-subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED AS IS, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-```
-
-권장 repository structure:
-
-```text
-README.md
-README.ko.md
-LICENSE
-```
-
-전체 MIT License 전문은 project root의 별도 `LICENSE` file에도 두는 것을 권장합니다.
+실험용 저장소입니다. 별도 라이선스 파일이 있다면 해당 파일을 우선합니다.

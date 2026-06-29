@@ -6,10 +6,11 @@ The current design is intentionally small so that the recovery behavior can be i
 
 ## FEC Limits
 
-- Current FEC is XOR-based and is strongest for one lost DATA shard per FEC group.
-- If two or more DATA shards are lost in the same group, recovery is limited.
-- When XOR FEC cannot recover the group, ARQP-v2 falls back to NACK.
-- At high `drop_rate`, recovery success is limited because a single XOR repair shard cannot reconstruct multiple missing shards.
+- Current R2 FEC uses two weighted parity repairs for a group of four DATA shards.
+- R2 can recover up to two lost DATA shards per group when enough repair packets arrive.
+- If losses exceed the available repair count, recovery is limited.
+- When FEC cannot recover the group, ARQP-v2 falls back to NACK.
+- At high `drop_rate`, recovery success is limited by consecutive losses and retransmission loss.
 
 ## Experiment Limits
 

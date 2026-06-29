@@ -9,14 +9,22 @@ This release packages ARQP-v2 as a research-ready prototype for GitHub publicati
 - UDP-based ARQP packet transport
 - Priority classes: R3_CRITICAL, R2_PROTECTED, R1_FRESH, R0_DISPOSABLE
 - Priority-isolated FEC groups using `(priority, fec_group_id)`
-- R2_PROTECTED XOR FEC repair generation and recovery
+- R2_PROTECTED weighted parity FEC repair generation and recovery
 - FEC payload length metadata for binary-safe recovery
+- FEC shard sequence metadata for trailing-loss recovery
+- Two-repair R2 policy for recovering up to two missing shards per group
+- Adaptive R2 repair count based on estimated loss
+- Random and burst loss experiment modes
+- Traffic mix experiment for different R2/R1 ratios
+- Simulated DATA delivery latency metrics
+- README result table generation from `results/summary.csv`
 - Pending NACK wait window and NACK cancellation after FEC recovery
+- NACK fallback retransmission handling in the integrated experiment
 - Recovered DATA delivery into the application receive path
 - Binary ACK and NACK range payloads
 - HMAC authentication mode
 - ChaCha20-Poly1305 AEAD payload encryption mode
-- Manual and random packet drop simulation
+- Manual, random, and burst packet drop simulation
 - UDP baseline experiment
 - TCP baseline latency experiment
 - Integrated ARQP/UDP/TCP experiment runner
@@ -42,13 +50,13 @@ The generated `results/summary.csv` shows:
 Current validation:
 
 ```text
-49 passed
+71 passed
 ```
 
 ## Known Limitations
 
-- XOR FEC is strongest for one loss per FEC group.
-- Two or more losses in the same FEC group require NACK fallback.
+- R2 FEC can recover up to two losses per group when both repair packets arrive.
+- Larger multi-loss groups require NACK fallback.
 - High drop rates reduce recovery effectiveness.
 - Experiments use local packet loss simulation.
 - AEAD uses a pre-shared key model.
@@ -56,7 +64,7 @@ Current validation:
 
 ## Future Work
 
-- Add Reed-Solomon or fountain-code style FEC for multi-loss recovery.
+- Add larger Reed-Solomon or fountain-code style FEC for heavier burst loss.
 - Add stronger congestion control.
 - Add real network emulation experiments with delay, jitter, and burst loss.
 - Add QUIC DATAGRAM integration.
