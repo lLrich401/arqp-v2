@@ -1,3 +1,5 @@
+import pytest
+
 from arqp import Packet, PacketType, Priority, encode_packet, decode_packet
 
 
@@ -11,3 +13,35 @@ def test_packet_roundtrip():
     assert out.connection_id == 123
     assert out.seq == 1
     assert out.payload == b"hello"
+
+
+def test_encode_rejects_payload_too_large_for_wire_header():
+    key = b"test-key"
+    p = Packet(PacketType.DATA, Priority.R2_PROTECTED, 123, 1, b"x" * 65536)
+
+    with pytest.raises(ValueError, match="payload_len"):
+        encode_packet(p, key)
+
+
+def test_encode_rejects_out_of_range_sequence_number():
+    key = b"test-key"
+    p = Packet(PacketType.DATA, Priority.R2_PROTECTED, 123, -1, b"hello")
+
+    with pytest.raises(ValueError, match="seq"):
+        encode_packet(p, key)
+
+
+def test_encode_rejects_unknown_packet_type():
+    key = b"test-key"
+    p = Packet(99, Priority.R2_PROTECTED, 123, 1, b"hello")
+
+    with pytest.raises(ValueError, match="packet_type"):
+        encode_packet(p, key)
+
+
+def test_encode_rejects_unknown_priority():
+    key = b"test-key"
+    p = Packet(PacketType.DATA, 99, 123, 1, b"hello")
+
+    with pytest.raises(ValueError, match="priority"):
+        encode_packet(p, key)

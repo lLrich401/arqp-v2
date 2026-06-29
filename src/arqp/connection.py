@@ -14,7 +14,7 @@ from .packet import Packet, encode_packet, decode_packet, now_ms_epoch
 from .reliability import ReceiveWindow, default_policy
 from .metrics import MetricsTracker
 from .congestion import classify_congestion
-from .fec import FECGroupKey, build_repair_for_packets
+from .fec import FECGroupKey, decode_repair_payload_metadata
 from .fec_manager import FECGroupManager
 from .security import CLIENT_TO_SERVER, SERVER_TO_CLIENT, SecurityMode, load_shared_key
 from .transport.base import Address, Transport
@@ -114,6 +114,7 @@ class ARQPConnection:
         self.received_fec_data: dict[FECGroupKey, list[Packet]] = defaultdict(list)
         self.pending_fec_missing: dict[FECGroupKey, list[int]] = defaultdict(list)
         self.pending_nacks: dict[int, PendingNack] = {}
+        self.nacked_data_seqs: set[int] = set()
         self.recovered_payloads: dict[int, bytes] = {}
         self.recovered_data_seqs: set[int] = set()
         self._app_queue: list[tuple[Packet, Address]] = []
@@ -203,6 +204,10 @@ class ARQPConnection:
             return
 
         self.nack_limiter.clear(packet.seq)
+        if packet.seq in self.nacked_data_seqs:
+            self.nacked_data_seqs.remove(packet.seq)
+            self.metrics.on_retransmission_recovered()
+            self._debug_loss(f"nack-recover missing_seq={packet.seq} reason=retransmit")
         if self._should_ack_data(packet):
             self._send_data_ack(packet.seq, addr)
 
@@ -258,6 +263,7 @@ class ARQPConnection:
             return
         key = self.fec_group_key(packet)
         self.received_fec[key].append(packet)
+        self._queue_missing_from_fec_metadata(key, packet, addr)
         self._try_fec_recovery(key)
 
     def _handle_hello(self, packet: Packet, addr: Address) -> None:
@@ -358,28 +364,80 @@ class ARQPConnection:
         if not missing_seqs:
             return
 
-        for repair in repairs:
-            recovered = self.fec_manager.try_recover_missing(key, known, repair.payload)
-            if recovered is None:
-                for missing_seq in missing_seqs:
-                    self._debug_loss(
-                        f"recover-fail priority={key.priority.name} group={key.group_id} missing_seq={missing_seq}"
-                    )
-                return
-            missing_seq = missing_seqs[0]
+        recovered_by_index = self.fec_manager.try_recover_missing_packets(key, known, repairs)
+        if not recovered_by_index:
+            for missing_seq in missing_seqs:
+                self._debug_loss(
+                    f"recover-fail priority={key.priority.name} group={key.group_id} missing_seq={missing_seq}"
+                )
+            return
+
+        seqs = self._fec_repair_seqs(key)
+        fallback_seqs = iter(missing_seqs)
+        for missing_index in sorted(recovered_by_index):
+            recovered = recovered_by_index[missing_index]
+            missing_seq = seqs[missing_index] if seqs is not None and missing_index < len(seqs) else next(fallback_seqs)
             self.recovered_payloads[missing_seq] = recovered
-            self._enqueue_recovered_data(key, missing_seq, recovered, repair)
+            self._enqueue_recovered_data(key, missing_seq, recovered, repairs[0], missing_index)
             self.metrics.on_loss_recovered()
             self._debug_loss(
                 f"recover-success priority={key.priority.name} group={key.group_id} "
                 f"missing_seq={missing_seq} payload={recovered!r}"
             )
             self._cancel_pending_nack(missing_seq, "fec_recovered")
-            self.pending_fec_missing.pop(key, None)
+            self.nacked_data_seqs.discard(missing_seq)
             for seq in list(self.nack_limiter.last_sent_ms):
                 if seq == missing_seq:
                     self.nack_limiter.clear(seq)
+        self.pending_fec_missing.pop(key, None)
+
+    def _fec_repair_seqs(self, key: FECGroupKey) -> list[int] | None:
+        for repair in self.received_fec.get(key, []):
+            _lengths, seqs, _repair = decode_repair_payload_metadata(repair.payload)
+            if seqs is not None:
+                return seqs
+        return None
+
+    def _queue_missing_from_fec_metadata(self, key: FECGroupKey, repair_packet: Packet, addr: Address) -> None:
+        lengths, seqs, _repair = decode_repair_payload_metadata(repair_packet.payload)
+        if lengths is None or seqs is None:
             return
+        policy = self.fec_manager.policy(key.priority)
+        if len(lengths) != policy.group_size or len(seqs) != policy.group_size:
+            return
+
+        known_indexes = {packet.fec_index for packet in self.received_fec_data.get(key, [])}
+        missing_indexes = sorted(set(range(policy.group_size)) - known_indexes)
+        if not missing_indexes:
+            return
+
+        metadata_missing = [
+            seqs[missing_index]
+            for missing_index in missing_indexes
+            if seqs[missing_index] not in self.received_data_priorities
+            and seqs[missing_index] not in self.recovered_payloads
+        ]
+        metadata_missing_set = set(metadata_missing)
+        for seq in list(self.pending_fec_missing.get(key, [])):
+            if seq in metadata_missing_set:
+                continue
+            self.pending_fec_missing[key].remove(seq)
+            pending = self.pending_nacks.get(seq)
+            if pending is not None and pending.fec_key == key:
+                self._cancel_pending_nack(seq, "fec_metadata_refined")
+
+        new_missing: list[int] = []
+        for missing_seq in metadata_missing:
+            if missing_seq not in self.pending_fec_missing[key]:
+                self.pending_fec_missing[key].append(missing_seq)
+            if missing_seq not in self.pending_nacks:
+                new_missing.append(missing_seq)
+
+        if new_missing:
+            self.metrics.on_raw_loss_detected(len(new_missing))
+            self._debug_loss(f"loss-detect type=FEC missing={new_missing}")
+            for seq in new_missing:
+                self._queue_pending_nack(seq, key.priority, addr, key)
 
     def _enqueue_recovered_data(
         self,
@@ -387,10 +445,11 @@ class ARQPConnection:
         seq: int,
         payload: bytes,
         repair_packet: Packet,
+        fec_index: int | None = None,
     ) -> None:
         if seq in self.recovered_data_seqs:
             return
-        missing_index = self._missing_fec_index(key)
+        missing_index = self._missing_fec_index(key) if fec_index is None else fec_index
         packet = Packet(
             PacketType.DATA,
             key.priority,
@@ -451,6 +510,7 @@ class ARQPConnection:
                 continue
             if self.nack_limiter.allow(pending.seq, self.metrics.metrics.smoothed_rtt_ms):
                 self.metrics.on_final_loss()
+                self.nacked_data_seqs.add(pending.seq)
                 self._debug_loss(f"nack-send missing_seq={pending.seq} reason=fec_timeout")
                 self._send_nack_range([pending.seq], pending.addr)
             self.pending_nacks.pop(pending.seq, None)
@@ -511,7 +571,9 @@ class ARQPConnection:
     def _debug_fec_packet(self, packet: Packet, group: list[Packet]) -> None:
         if self.fec_debug_side is None:
             return
-        expected = self.fec_manager.build_repair_packets(packet.priority, packet.fec_group_id)[0].payload
+        repair_index = max(0, packet.fec_index - packet.fec_k)
+        expected_packets = self.fec_manager.build_repair_packets(packet.priority, packet.fec_group_id)
+        expected = expected_packets[repair_index].payload if repair_index < len(expected_packets) else packet.payload
         data_payloads = [
             {"priority": item.priority.name, "hex": item.payload.hex()}
             for item in group

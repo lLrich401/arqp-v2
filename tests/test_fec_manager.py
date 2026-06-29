@@ -1,5 +1,5 @@
 from arqp import Packet, PacketType, Priority
-from arqp.fec import FECGroupKey, build_xor_repair, decode_repair_payload
+from arqp.fec import FECGroupKey, build_xor_repair, decode_repair_payload, encode_repair_payload
 from arqp.fec_manager import FECGroupManager
 from arqp.types import NetworkMetrics
 
@@ -39,9 +39,22 @@ def test_r2_emits_fec_by_default():
 
     assert key is not None
     assert manager.should_emit_repair(Priority.R2_PROTECTED, key.group_id, NetworkMetrics(loss_rate=0.0))
-    repair = manager.build_repair_packet(Priority.R2_PROTECTED, key.group_id)
-    assert repair is not None
-    assert repair.fec_m == 1
+    repairs = manager.build_repair_packets(Priority.R2_PROTECTED, key.group_id)
+    assert len(repairs) == 1
+    assert repairs[0].fec_m == 1
+
+
+def test_r2_adaptive_fec_emits_two_repairs_at_higher_loss():
+    manager = FECGroupManager(123, loss_rate=0.2)
+    packets = [make_data(Priority.R2_PROTECTED, i + 1, f"r2-{i}".encode()) for i in range(4)]
+
+    for packet in packets:
+        key = manager.add_packet(packet)
+
+    assert key is not None
+    repairs = manager.build_repair_packets(Priority.R2_PROTECTED, key.group_id)
+    assert len(repairs) == 2
+    assert repairs[0].fec_m == 2
 
 
 def test_r1_low_loss_does_not_emit_fec():
@@ -99,6 +112,38 @@ def test_different_length_payload_can_recover_one_missing_payload():
     recovered = manager.try_recover_missing(key, [packets[0], packets[1], packets[3]], repair.payload)
 
     assert recovered == missing.payload
+
+
+def test_two_missing_payloads_can_recover_with_two_r2_repair_packets():
+    manager = FECGroupManager(123, loss_rate=0.2)
+    payloads = [b"short", b"packet-77", b"longest-payload-in-group", b"zz"]
+    packets = [make_data(Priority.R2_PROTECTED, i + 1, payload) for i, payload in enumerate(payloads)]
+
+    for packet in packets:
+        key = manager.add_packet(packet)
+
+    assert key is not None
+    repairs = manager.build_repair_packets(Priority.R2_PROTECTED, key.group_id)
+    recovered = manager.try_recover_missing_packets(key, [packets[0], packets[3]], repairs)
+
+    assert recovered == {
+        1: payloads[1],
+        2: payloads[2],
+    }
+
+
+def test_recovery_rejects_repair_payload_with_wrong_length_metadata_count():
+    manager = FECGroupManager(123)
+    payloads = [b"one", b"two", b"three", b"four"]
+    packets = [make_data(Priority.R2_PROTECTED, i + 1, payload) for i, payload in enumerate(payloads)]
+
+    for packet in packets:
+        key = manager.add_packet(packet)
+
+    assert key is not None
+    bad_repair_payload = encode_repair_payload(packets[:3])
+
+    assert manager.try_recover_missing(key, [packets[0], packets[1], packets[3]], bad_repair_payload) is None
 
 
 def test_fec_payload_is_not_all_zero_for_irregular_payloads():

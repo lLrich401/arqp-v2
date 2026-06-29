@@ -12,6 +12,7 @@ except ImportError:  # pragma: no cover - exercised only when optional dependenc
 
 
 AEAD_TAG_SIZE = 16
+AEAD_NONCE_SIZE = 12
 CLIENT_TO_SERVER = 0x00000001
 SERVER_TO_CLIENT = 0x00000002
 _DEFAULT_AEAD_KEY = hashlib.sha256(b"arqp-v2-dev-aead-key").digest()
@@ -54,8 +55,12 @@ def normalize_aead_key(key: bytes | None = None) -> bytes:
 
 
 def build_nonce(seq: int, connection_id: int, direction_id: int) -> bytes:
-    prefix = connection_id.to_bytes(8, "big")[:4]
-    return prefix + seq.to_bytes(4, "big") + direction_id.to_bytes(4, "big")
+    nonce_material = (
+        connection_id.to_bytes(8, "big")
+        + seq.to_bytes(4, "big")
+        + direction_id.to_bytes(4, "big")
+    )
+    return hashlib.blake2s(nonce_material, digest_size=AEAD_NONCE_SIZE).digest()
 
 
 def encrypt_payload(

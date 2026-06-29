@@ -5,7 +5,15 @@ from collections import defaultdict
 from dataclasses import dataclass
 
 from .constants import PacketType, Priority
-from .fec import FECGroupKey, decode_repair_payload, encode_repair_payload, recover_one_missing
+from .fec import (
+    FECGroupKey,
+    decode_repair_payload_metadata,
+    encode_repair_payload,
+    fec_coefficient,
+    gf_mul,
+    recover_one_missing,
+    solve_recovery_matrix,
+)
 from .packet import Packet, now_ms_epoch
 from .types import NetworkMetrics
 
@@ -21,11 +29,13 @@ class FECPolicy:
     group_size: int
     deadline_bound: bool = True
     loss_threshold: float = 0.0
+    min_repair_count: int = 1
+    max_overhead: float = MAX_FEC_OVERHEAD
 
 
 FEC_POLICIES: dict[Priority, FECPolicy] = {
     Priority.R3_CRITICAL: FECPolicy(False, 4),
-    Priority.R2_PROTECTED: FECPolicy(True, 4),
+    Priority.R2_PROTECTED: FECPolicy(True, 4, min_repair_count=1, max_overhead=0.50),
     Priority.R1_FRESH: FECPolicy(True, 3, loss_threshold=R1_FEC_LOSS_THRESHOLD),
     Priority.R0_DISPOSABLE: FECPolicy(False, 0),
 }
@@ -102,14 +112,13 @@ class FECGroupManager:
             return []
 
         fec_m = self.repair_count(priority, self.loss_rate)
-        repair_payload = encode_repair_payload(group[: policy.group_size])
         return [
             Packet(
                 PacketType.FEC,
                 priority,
                 self.connection_id,
                 0,
-                repair_payload,
+                encode_repair_payload(group[: policy.group_size], repair_index),
                 fec_group_id=group_id,
                 fec_index=policy.group_size + repair_index,
                 fec_k=policy.group_size,
@@ -137,19 +146,78 @@ class FECGroupManager:
         if len(received_packets) != policy.group_size - 1 or len(missing_indexes) != 1:
             return None
         missing_index = next(iter(missing_indexes))
-        lengths, repair = decode_repair_payload(repair_payload)
+        lengths, _seqs, repair = decode_repair_payload_metadata(repair_payload)
+        if lengths is not None and len(lengths) != policy.group_size:
+            return None
         recovered = recover_one_missing([packet.payload for packet in received_packets], repair)
         if lengths is not None and 0 <= missing_index < len(lengths):
             return recovered[: lengths[missing_index]]
         return recovered
+
+    def try_recover_missing_packets(
+        self,
+        group_key: FECGroupKey,
+        received_packets: list[Packet],
+        repair_packets: list[Packet],
+    ) -> dict[int, bytes] | None:
+        policy = self.policy(group_key.priority)
+        known_by_index: dict[int, Packet] = {}
+        for packet in received_packets:
+            if packet.fec_index < 0 or packet.fec_index >= policy.group_size:
+                return None
+            if packet.fec_index in known_by_index:
+                return None
+            known_by_index[packet.fec_index] = packet
+
+        missing_indexes = sorted(set(range(policy.group_size)) - set(known_by_index))
+        if not missing_indexes:
+            return {}
+        if len(repair_packets) < len(missing_indexes):
+            return None
+
+        lengths: list[int] | None = None
+        rows: list[list[int]] = []
+        rhs_chunks: list[bytes] = []
+        for repair_packet in repair_packets:
+            repair_index = max(0, repair_packet.fec_index - policy.group_size)
+            repair_lengths, _seqs, repair = decode_repair_payload_metadata(repair_packet.payload)
+            if repair_lengths is not None:
+                if len(repair_lengths) != policy.group_size:
+                    return None
+                if lengths is None:
+                    lengths = repair_lengths
+                elif lengths != repair_lengths:
+                    return None
+
+            rhs = bytearray(repair)
+            for packet in known_by_index.values():
+                coefficient = fec_coefficient(repair_index, packet.fec_index)
+                if len(packet.payload) > len(rhs):
+                    rhs.extend(b"\x00" * (len(packet.payload) - len(rhs)))
+                for offset, value in enumerate(packet.payload):
+                    rhs[offset] ^= gf_mul(value, coefficient)
+
+            rows.append([fec_coefficient(repair_index, missing_index) for missing_index in missing_indexes])
+            rhs_chunks.append(bytes(rhs))
+
+        recovered_chunks = solve_recovery_matrix(rows, rhs_chunks, len(missing_indexes))
+        if recovered_chunks is None:
+            return None
+
+        recovered_by_index: dict[int, bytes] = {}
+        for missing_index, payload in zip(missing_indexes, recovered_chunks):
+            if lengths is not None:
+                payload = payload[: lengths[missing_index]]
+            recovered_by_index[missing_index] = payload
+        return recovered_by_index
 
     def repair_count(self, priority: Priority, loss_rate: float) -> int:
         if not self._fec_enabled(priority, loss_rate):
             return 0
         policy = self.policy(priority)
         raw_m = math.ceil(policy.group_size * loss_rate * self.safety_factor)
-        max_m = math.ceil(policy.group_size * MAX_FEC_OVERHEAD)
-        return min(max(1, raw_m), max_m)
+        max_m = math.ceil(policy.group_size * policy.max_overhead)
+        return min(max(policy.min_repair_count, raw_m), max_m)
 
     def _valid_group_packets(self, key: FECGroupKey) -> list[Packet]:
         group = self.groups.get(key, [])

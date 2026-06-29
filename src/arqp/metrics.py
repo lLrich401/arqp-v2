@@ -14,10 +14,14 @@ class MetricsTracker:
         self.metrics.sent_packets += 1
         if packet_type == PacketType.DATA:
             self.metrics.sent_data_packets += 1
+            self.metrics.payload_bytes += payload_len
+            self.metrics.overhead_bytes += overhead_len
         elif packet_type is not None:
             self.metrics.sent_control_packets += 1
-        self.metrics.payload_bytes += payload_len
-        self.metrics.overhead_bytes += overhead_len
+            self.metrics.overhead_bytes += overhead_len + payload_len
+        else:
+            self.metrics.payload_bytes += payload_len
+            self.metrics.overhead_bytes += overhead_len
 
     def on_received(self, packet_type: PacketType | None = None) -> None:
         self.metrics.received_packets += 1
@@ -71,6 +75,15 @@ class MetricsTracker:
         self.metrics.final_loss_events += count
         self.metrics.recovery_fail_count += count
         self.metrics.unrecovered_data_count += count
+        self._recompute_loss_rates()
+
+    def on_retransmission_recovered(self, count: int = 1) -> None:
+        if count <= 0:
+            return
+        repaired = min(count, self.metrics.unrecovered_data_count)
+        self.metrics.unrecovered_data_count -= repaired
+        self.metrics.final_loss_events = max(0, self.metrics.final_loss_events - repaired)
+        self.metrics.recovery_fail_count = max(0, self.metrics.recovery_fail_count - repaired)
         self._recompute_loss_rates()
 
     def set_expected_data_packets(self, count: int) -> None:

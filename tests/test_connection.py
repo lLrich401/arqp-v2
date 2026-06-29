@@ -4,7 +4,7 @@ import time
 from arqp import ARQPConnection, Packet, PacketType, Priority, SecurityMode, decode_packet, encode_packet
 from arqp.connection import FEC_GROUP_K, NackLimiter
 from arqp.constants import DEFAULT_SECRET_KEY, MAX_PACKET_SIZE
-from arqp.fec import build_xor_repair, decode_repair_payload
+from arqp.fec import build_xor_repair, decode_repair_payload, encode_repair_payload
 from arqp.security import CLIENT_TO_SERVER, SERVER_TO_CLIENT
 
 
@@ -306,6 +306,52 @@ def test_recovered_r2_data_is_delivered_to_application_and_acked(capsys):
     assert "recover-success priority=R2_PROTECTED group=1 missing_seq=3 payload=b'arqp-random-999'" in capsys.readouterr().out
 
 
+def test_fec_metadata_recovers_trailing_r2_loss_without_later_sequence_gap(capsys):
+    transport = MemoryTransport()
+    conn = ARQPConnection(transport, connection_id=123, fec_debug_side="test")
+    peer = ("127.0.0.1", 9000)
+    packets = [
+        Packet(PacketType.DATA, Priority.R2_PROTECTED, 123, 1, b"r2-1", fec_group_id=1, fec_index=0, fec_k=4, fec_m=1),
+        Packet(PacketType.DATA, Priority.R2_PROTECTED, 123, 3, b"r2-3", fec_group_id=1, fec_index=1, fec_k=4, fec_m=1),
+        Packet(PacketType.DATA, Priority.R2_PROTECTED, 123, 5, b"r2-5", fec_group_id=1, fec_index=2, fec_k=4, fec_m=1),
+        Packet(PacketType.DATA, Priority.R2_PROTECTED, 123, 7, b"r2-7", fec_group_id=1, fec_index=3, fec_k=4, fec_m=1),
+    ]
+    for packet in packets[:3]:
+        push_incoming(transport, packet, peer)
+    push_incoming(
+        transport,
+        Packet(
+            PacketType.FEC,
+            Priority.R2_PROTECTED,
+            123,
+            100,
+            encode_repair_payload(packets),
+            fec_group_id=1,
+            fec_index=4,
+            fec_k=4,
+            fec_m=1,
+        ),
+        peer,
+    )
+
+    delivered = []
+    while True:
+        item = conn.recv_once()
+        if item is None:
+            break
+        delivered.append(item[0])
+
+    recovered = [packet for packet in delivered if packet.seq == 7 and packet.packet_type == PacketType.DATA]
+    assert len(recovered) == 1
+    assert recovered[0].payload == b"r2-7"
+    assert conn.metrics.metrics.recovery_success_count == 1
+    sent_packets = decode_sent_packets(conn, transport)
+    assert [packet for packet in sent_packets if packet.packet_type == PacketType.NACK] == []
+    out = capsys.readouterr().out
+    assert "loss-detect type=FEC missing=[7]" in out
+    assert "recover-success priority=R2_PROTECTED group=1 missing_seq=7" in out
+
+
 def test_recovered_r2_data_can_be_echoed_to_client():
     server_transport = MemoryTransport()
     client_transport = MemoryTransport()
@@ -562,6 +608,7 @@ def test_r2_fec_packet_payload_is_group_payload_xor_and_not_all_zero():
     transport = MemoryTransport()
     peer = ("127.0.0.1", 9000)
     conn = ARQPConnection(transport, peer=peer, connection_id=123)
+    conn.metrics.metrics.loss_rate = 0.2
     payloads = [b"\x01alpha", b"\x02bravo!", b"\x03charlie", b"\x04delta!!"]
 
     for payload in payloads:
@@ -572,12 +619,66 @@ def test_r2_fec_packet_payload_is_group_payload_xor_and_not_all_zero():
     data_packets = [packet for packet in sent_packets if packet.packet_type == PacketType.DATA]
     expected = build_xor_repair(payloads)
 
-    assert len(fec_packets) == 1
+    assert len(fec_packets) == 2
     assert len(data_packets) == FEC_GROUP_K
     lengths, repair_payload = decode_repair_payload(fec_packets[0].payload)
     assert lengths == [len(payload) for payload in payloads]
     assert repair_payload == expected
     assert repair_payload != b"\x00" * len(repair_payload)
+    assert fec_packets[0].fec_m == 2
+    assert fec_packets[1].payload != fec_packets[0].payload
+
+
+def test_two_lost_r2_data_recovers_with_two_fec_repairs(capsys):
+    transport = MemoryTransport()
+    conn = ARQPConnection(transport, connection_id=123, fec_debug_side="test")
+    peer = ("127.0.0.1", 9000)
+    packets = [
+        Packet(PacketType.DATA, Priority.R2_PROTECTED, 123, 1, b"r2-1", fec_group_id=1, fec_index=0, fec_k=4, fec_m=2),
+        Packet(PacketType.DATA, Priority.R2_PROTECTED, 123, 3, b"r2-3", fec_group_id=1, fec_index=1, fec_k=4, fec_m=2),
+        Packet(PacketType.DATA, Priority.R2_PROTECTED, 123, 5, b"r2-5", fec_group_id=1, fec_index=2, fec_k=4, fec_m=2),
+        Packet(PacketType.DATA, Priority.R2_PROTECTED, 123, 7, b"r2-7", fec_group_id=1, fec_index=3, fec_k=4, fec_m=2),
+    ]
+    for packet in [packets[0], packets[3]]:
+        push_incoming(transport, packet, peer)
+    for repair_index in range(2):
+        push_incoming(
+            transport,
+            Packet(
+                PacketType.FEC,
+                Priority.R2_PROTECTED,
+                123,
+                100 + repair_index,
+                encode_repair_payload(packets, repair_index),
+                fec_group_id=1,
+                fec_index=4 + repair_index,
+                fec_k=4,
+                fec_m=2,
+            ),
+            peer,
+        )
+
+    delivered = []
+    while True:
+        item = conn.recv_once()
+        if item is None:
+            break
+        delivered.append(item[0])
+
+    recovered = {
+        packet.seq: packet.payload
+        for packet in delivered
+        if packet.packet_type == PacketType.DATA and packet.seq in {3, 5}
+    }
+    assert recovered == {3: b"r2-3", 5: b"r2-5"}
+    assert conn.metrics.metrics.recovery_success_count == 2
+    sent_packets = decode_sent_packets(conn, transport)
+    assert [packet for packet in sent_packets if packet.packet_type == PacketType.NACK] == []
+    out = capsys.readouterr().out
+    assert "nack-cancel missing_seq=2 reason=fec_metadata_refined" in out
+    assert "loss-detect type=FEC missing=[5]" in out
+    assert "recover-success priority=R2_PROTECTED group=1 missing_seq=3" in out
+    assert "recover-success priority=R2_PROTECTED group=1 missing_seq=5" in out
 
 
 def assert_same_group_id_different_priority_stays_split(conn: ARQPConnection) -> None:
@@ -607,6 +708,8 @@ def test_client_side_same_fec_group_id_different_priority_is_split():
         tx_direction_id=CLIENT_TO_SERVER,
         rx_direction_id=SERVER_TO_CLIENT,
     )
+    conn.metrics.metrics.loss_rate = 0.2
+    conn.metrics.metrics.loss_rate = 0.2
 
     assert_same_group_id_different_priority_stays_split(conn)
 

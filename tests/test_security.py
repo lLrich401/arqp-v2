@@ -64,6 +64,13 @@ def test_client_and_server_direction_use_different_nonces():
     assert client_nonce != server_nonce
 
 
+def test_connection_id_low_bits_affect_aead_nonce():
+    first = build_nonce(1, 0x1234567800000001, CLIENT_TO_SERVER)
+    second = build_nonce(1, 0x1234567800000002, CLIENT_TO_SERVER)
+
+    assert first != second
+
+
 def test_hmac_and_aead_packet_modes_both_roundtrip():
     packet = Packet(PacketType.DATA, Priority.R2_PROTECTED, 123, 1, b"payload")
 

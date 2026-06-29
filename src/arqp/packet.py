@@ -14,6 +14,11 @@ from .security import AEAD_TAG_SIZE, CLIENT_TO_SERVER, SecurityMode, decrypt_pay
 HEADER_FORMAT = "!2sBBBBQIHIBBBH"
 HEADER_SIZE = struct.calcsize(HEADER_FORMAT)
 
+UINT8_MAX = 0xFF
+UINT16_MAX = 0xFFFF
+UINT32_MAX = 0xFFFFFFFF
+UINT64_MAX = 0xFFFFFFFFFFFFFFFF
+
 
 @dataclass(slots=True)
 class Packet:
@@ -44,14 +49,44 @@ def now_ms_epoch() -> int:
     return int(time.time() * 1000)
 
 
+def _require_uint(name: str, value: int, max_value: int) -> None:
+    if not isinstance(value, int) or value < 0 or value > max_value:
+        raise ValueError(f"{name} must be an integer in range 0..{max_value}")
+
+
+def _require_packet_type(value: PacketType | int) -> PacketType:
+    try:
+        return PacketType(value)
+    except ValueError as exc:
+        raise ValueError("packet_type must be a valid PacketType") from exc
+
+
+def _require_priority(value: Priority | int) -> Priority:
+    try:
+        return Priority(value)
+    except ValueError as exc:
+        raise ValueError("priority must be a valid Priority") from exc
+
+
 def _pack_header(packet: Packet) -> bytes:
     payload_len = len(packet.payload)
+    packet_type = _require_packet_type(packet.packet_type)
+    priority = _require_priority(packet.priority)
+    _require_uint("flags", packet.flags, UINT8_MAX)
+    _require_uint("connection_id", packet.connection_id, UINT64_MAX)
+    _require_uint("seq", packet.seq, UINT32_MAX)
+    _require_uint("deadline_ms", packet.deadline_ms, UINT16_MAX)
+    _require_uint("fec_group_id", packet.fec_group_id, UINT32_MAX)
+    _require_uint("fec_index", packet.fec_index, UINT8_MAX)
+    _require_uint("fec_k", packet.fec_k, UINT8_MAX)
+    _require_uint("fec_m", packet.fec_m, UINT8_MAX)
+    _require_uint("payload_len", payload_len, UINT16_MAX)
     return struct.pack(
         HEADER_FORMAT,
         MAGIC,
         VERSION,
-        int(packet.packet_type),
-        int(packet.priority),
+        int(packet_type),
+        int(priority),
         packet.flags,
         packet.connection_id,
         packet.seq,
