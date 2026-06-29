@@ -1,4 +1,5 @@
 import importlib.util
+import sys
 from pathlib import Path
 
 from arqp import SecurityMode
@@ -6,10 +7,11 @@ from arqp import SecurityMode
 
 def load_module(name: str):
     path = Path(__file__).resolve().parents[1] / "experiments" / name
-    spec = importlib.util.spec_from_file_location("run_loss_experiment", path)
+    spec = importlib.util.spec_from_file_location(Path(name).stem, path)
     assert spec is not None
     assert spec.loader is not None
     module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
 
@@ -39,6 +41,8 @@ def test_loss_experiment_reports_data_and_control_counters():
     assert row["sent_control_packets"] > 0
     assert row["received_data_packets"] == row["expected_data_packets"]
     assert row["received_control_packets"] > 0
+    assert row["average_delivery_latency_ms"] > 0
+    assert row["p95_delivery_latency_ms"] >= row["average_delivery_latency_ms"]
 
 
 def test_loss_experiment_aead_runs_with_shared_key(monkeypatch):
@@ -59,6 +63,8 @@ def test_true_final_loss_rate_matches_delivery_rate_at_high_loss():
 
     assert 0.0 <= row["true_final_loss_rate"] <= 1.0
     assert 0.0 <= row["critical_delivery_rate"] <= 1.0
+    assert 0.0 <= row["r2_delivery_rate"] <= 1.0
+    assert 0.0 <= row["r3_delivery_rate"] <= 1.0
     assert row["true_final_loss_rate"] == 1 - (row["delivered_data_packets"] / row["expected_data_packets"])
     assert row["r2_true_final_loss_rate"] == 1 - row["r2_delivery_rate"]
 
@@ -72,3 +78,71 @@ def test_true_final_loss_rate_generally_increases_with_drop_rate():
     high_avg = sum(row["true_final_loss_rate"] for row in high_rows) / len(high_rows)
 
     assert high_avg > low_avg
+
+
+def test_arqp_experiment_nack_fallback_beats_udp_baseline_at_moderate_loss():
+    run_trial = load_run_trial()
+    udp_module = load_module("udp_baseline.py")
+    arqp_rows = [run_trial(0.3, SecurityMode.HMAC, seed=seed) for seed in range(30)]
+    udp_rows = [udp_module.run_trial(0.3, seed=seed) for seed in range(30)]
+
+    arqp_avg = sum(row["true_final_loss_rate"] for row in arqp_rows) / len(arqp_rows)
+    udp_avg = sum(row["true_final_loss_rate"] for row in udp_rows) / len(udp_rows)
+
+    assert arqp_avg < udp_avg * 0.75
+
+
+def test_burst_loss_model_is_deterministic_and_can_drop_runs():
+    common = load_module("common.py")
+    first = common.build_loss_model(0.4, seed=7, loss_model=common.LOSS_MODEL_BURST, burst_length=3)
+    second = common.build_loss_model(0.4, seed=7, loss_model=common.LOSS_MODEL_BURST, burst_length=3)
+
+    first_drops = [first.should_drop_data() for _ in range(30)]
+    second_drops = [second.should_drop_data() for _ in range(30)]
+
+    assert first_drops == second_drops
+    assert any(a and b for a, b in zip(first_drops, first_drops[1:]))
+
+
+def test_loss_experiment_supports_burst_model():
+    run_trial = load_run_trial()
+    row = run_trial(0.4, SecurityMode.HMAC, seed=3, loss_model="burst", burst_length=3)
+
+    assert 0.0 <= row["true_final_loss_rate"] <= 1.0
+    assert row["sent_packets"] > 0
+    assert row["average_delivery_latency_ms"] >= 0.0
+
+
+def test_traffic_mix_experiment_generates_rows():
+    module = load_module("traffic_mix_experiment.py")
+    output = Path("results/test_traffic_mix.csv")
+
+    rows = module.run_experiment([0.25, 0.75], [0.2], 2, SecurityMode.HMAC, output)
+
+    assert len(rows) == 2
+    assert output.exists()
+    assert rows[0]["r2_ratio"] == 0.25
+    assert rows[1]["r2_ratio"] == 0.75
+    assert all(0.0 <= row["arqp_final_loss_rate"] <= 1.0 for row in rows)
+
+
+def test_update_readme_results_formats_summary_table():
+    module = load_module("update_readme_results.py")
+    rows = [
+        {
+            "drop_rate": "0.3",
+            "arqp_final_loss_rate": "0.1675",
+            "udp_final_loss_rate": "0.3225",
+            "arqp_critical_delivery_rate": "0.9700",
+            "udp_critical_delivery_rate": "0.6600",
+            "arqp_overhead_ratio": "0.7950",
+        }
+    ]
+
+    table = module.format_results_table(rows)
+    ko_table = module.format_results_table(rows, language="ko")
+
+    assert module.RESULTS_START in table
+    assert "| 0.30 | 0.1675 | 0.3225 | 0.9700 | 0.6600 | 0.7950 |" in table
+    assert module.RESULTS_START_KO in ko_table
+    assert "ARQP-v2 최종 손실" in ko_table

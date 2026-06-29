@@ -1,13 +1,22 @@
 from __future__ import annotations
 
 import argparse
-import random
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from common import DEFAULT_DROP_RATES, PAYLOADS, PRIORITY_NAMES, UDP_IP_HEADER_BYTES, is_critical_priority, write_csv
+from common import (
+    DEFAULT_DROP_RATES,
+    LOSS_MODEL_BURST,
+    LOSS_MODEL_RANDOM,
+    PAYLOADS,
+    PRIORITY_NAMES,
+    UDP_IP_HEADER_BYTES,
+    build_loss_model,
+    is_critical_priority,
+    write_csv,
+)
 
 
 FIELDS = [
@@ -29,6 +38,8 @@ FIELDS = [
     "payload_bytes",
     "overhead_bytes",
     "overhead_ratio",
+    "average_delivery_latency_ms",
+    "p95_delivery_latency_ms",
 ]
 
 
@@ -36,14 +47,33 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
     parser.add_argument("--trials", type=int, default=20)
     parser.add_argument("--drop-rates", type=float, nargs="+", default=DEFAULT_DROP_RATES)
+    parser.add_argument("--loss-model", choices=[LOSS_MODEL_RANDOM, LOSS_MODEL_BURST], default=LOSS_MODEL_RANDOM)
+    parser.add_argument("--burst-length", type=int, default=3)
     parser.add_argument("--output", default="results/udp_results.csv")
     return parser.parse_args()
 
 
-def run_trial(drop_rate: float, seed: int) -> dict[str, float]:
-    rng = random.Random(seed)
-    sent_packets = len(PAYLOADS)
-    payload_bytes = sum(len(payload) for payload in PAYLOADS)
+def percentile(values: list[float], percentile_value: float) -> float:
+    if not values:
+        return 0.0
+    ordered = sorted(values)
+    index = min(len(ordered) - 1, max(0, int(round((len(ordered) - 1) * percentile_value))))
+    return ordered[index]
+
+
+def run_trial(
+    drop_rate: float,
+    seed: int,
+    payloads: list[bytes] | None = None,
+    priority_names: list[str] | None = None,
+    loss_model: str = LOSS_MODEL_RANDOM,
+    burst_length: int = 3,
+) -> dict[str, float]:
+    payloads = payloads if payloads is not None else PAYLOADS
+    priority_names = priority_names if priority_names is not None else PRIORITY_NAMES
+    loss = build_loss_model(drop_rate, seed, loss_model, burst_length)
+    sent_packets = len(payloads)
+    payload_bytes = sum(len(payload) for payload in payloads)
     overhead_bytes = sent_packets * UDP_IP_HEADER_BYTES
     received_packets = 0
     critical_sent = 0
@@ -53,8 +83,9 @@ def run_trial(drop_rate: float, seed: int) -> dict[str, float]:
     expected_r3_packets = 0
     delivered_r3_packets = 0
 
-    for payload, priority_name in zip(PAYLOADS, PRIORITY_NAMES):
-        delivered = rng.random() >= drop_rate
+    delivery_latencies: list[float] = []
+    for i, (payload, priority_name) in enumerate(zip(payloads, priority_names)):
+        delivered = not loss.should_drop_data()
         is_critical = is_critical_priority(priority_name)
         if priority_name == "R2_PROTECTED":
             expected_r2_packets += 1
@@ -64,6 +95,7 @@ def run_trial(drop_rate: float, seed: int) -> dict[str, float]:
             critical_sent += 1
         if delivered:
             received_packets += 1
+            delivery_latencies.append(10.0 - i * 1.0)
             if is_critical:
                 critical_received += 1
             if priority_name == "R2_PROTECTED":
@@ -93,6 +125,8 @@ def run_trial(drop_rate: float, seed: int) -> dict[str, float]:
         "payload_bytes": payload_bytes,
         "overhead_bytes": overhead_bytes,
         "overhead_ratio": overhead_bytes / total_bytes if total_bytes else 0.0,
+        "average_delivery_latency_ms": sum(delivery_latencies) / len(delivery_latencies) if delivery_latencies else 0.0,
+        "p95_delivery_latency_ms": percentile(delivery_latencies, 0.95),
     }
 
 
@@ -100,12 +134,23 @@ def run_experiment(
     drop_rates: list[float],
     trials: int,
     output: str | Path = "results/udp_results.csv",
+    payloads: list[bytes] | None = None,
+    priority_names: list[str] | None = None,
+    loss_model: str = LOSS_MODEL_RANDOM,
+    burst_length: int = 3,
 ) -> list[dict[str, float]]:
     rows: list[dict[str, float]] = []
     for drop_rate in drop_rates:
         totals: dict[str, float] = {}
         for trial in range(trials):
-            result = run_trial(drop_rate, seed=trial)
+            result = run_trial(
+                drop_rate,
+                seed=trial,
+                payloads=payloads,
+                priority_names=priority_names,
+                loss_model=loss_model,
+                burst_length=burst_length,
+            )
             for key, value in result.items():
                 totals[key] = totals.get(key, 0.0) + value
         row = {"drop_rate": drop_rate}
@@ -130,7 +175,13 @@ def print_rows(rows: list[dict[str, float]], output: str | Path) -> None:
 
 def main() -> None:
     args = parse_args()
-    rows = run_experiment(args.drop_rates, args.trials, args.output)
+    rows = run_experiment(
+        args.drop_rates,
+        args.trials,
+        args.output,
+        loss_model=args.loss_model,
+        burst_length=args.burst_length,
+    )
     print_rows(rows, args.output)
 
 

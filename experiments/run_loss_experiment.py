@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import argparse
-import random
 import socket
 import sys
 from pathlib import Path
@@ -15,7 +14,16 @@ from arqp import ARQPConnection, PacketType, Priority, SecurityMode
 from arqp.constants import MAX_PACKET_SIZE
 from arqp.security import CLIENT_TO_SERVER, SERVER_TO_CLIENT
 from arqp.transport.base import Address, Transport
-from common import DEFAULT_DROP_RATES, PAYLOADS, PRIORITY_NAMES, write_csv
+from common import (
+    DEFAULT_DROP_RATES,
+    LOSS_MODEL_BURST,
+    LOSS_MODEL_RANDOM,
+    PAYLOADS,
+    PRIORITY_NAMES,
+    DataLossModel,
+    build_loss_model,
+    write_csv,
+)
 
 
 class MemoryTransport(Transport):
@@ -33,6 +41,77 @@ class MemoryTransport(Transport):
 
     def close(self) -> None:
         return
+
+
+def deliver_client_packets_to_server(
+    client: ARQPConnection,
+    server: ARQPConnection,
+    client_transport: MemoryTransport,
+    server_transport: MemoryTransport,
+    start_index: int,
+    loss_model: DataLossModel,
+    network_time_ms: float,
+    network_arrival_ms_by_seq: dict[int, float],
+    verbose: bool = False,
+) -> int:
+    next_index = len(client_transport.sent)
+    for raw, addr in client_transport.sent[start_index:]:
+        packet = safe_decode_for_experiment(server, raw, client.tx_direction_id, verbose)
+        if packet is None:
+            continue
+        if packet.packet_type == PacketType.DATA and loss_model.should_drop_data():
+            if verbose:
+                print(f"drop-test type=DATA seq={packet.seq} reason={loss_model.mode}")
+            continue
+        if packet.packet_type == PacketType.DATA:
+            network_arrival_ms_by_seq.setdefault(packet.seq, network_time_ms)
+        server_transport.incoming.append((raw, ("client", 50000)))
+    return next_index
+
+
+def drain_server_application(
+    server: ARQPConnection,
+    delivered_to_server: list,
+    app_time_ms: float,
+    send_time_ms_by_seq: dict[int, float],
+    delivery_latency_ms_by_seq: dict[int, float],
+) -> None:
+    while True:
+        item = server.recv_once()
+        if item is None:
+            break
+        packet, addr = item
+        delivered_to_server.append(packet)
+        if packet.packet_type == PacketType.DATA:
+            delivery_latency_ms_by_seq.setdefault(packet.seq, app_time_ms - send_time_ms_by_seq.get(packet.seq, 0.0))
+        if packet.packet_type == PacketType.DATA and packet.payload:
+            server.peer = addr
+            server.send_data(b"server-echo:" + packet.payload, packet.priority)
+
+
+def force_pending_nacks_due(conn: ARQPConnection) -> None:
+    for pending in conn.pending_nacks.values():
+        pending.due_at_ms = 0
+
+
+def deliver_server_nacks_to_client(
+    client: ARQPConnection,
+    server: ARQPConnection,
+    client_transport: MemoryTransport,
+    server_transport: MemoryTransport,
+    start_index: int,
+    verbose: bool = False,
+) -> int:
+    next_index = len(server_transport.sent)
+    for raw, addr in server_transport.sent[start_index:]:
+        packet = safe_decode_for_experiment(client, raw, server.tx_direction_id, verbose)
+        if packet is None or packet.packet_type != PacketType.NACK:
+            continue
+        client_transport.incoming.append((raw, ("server", 9000)))
+
+    while client.recv_once() is not None:
+        pass
+    return next_index
 
 
 def safe_decode_for_experiment(
@@ -55,16 +134,38 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--security", choices=["none", "hmac", "aead"], default="hmac")
     parser.add_argument("--trials", type=int, default=20)
     parser.add_argument("--drop-rates", type=float, nargs="+", default=DEFAULT_DROP_RATES)
+    parser.add_argument("--loss-model", choices=[LOSS_MODEL_RANDOM, LOSS_MODEL_BURST], default=LOSS_MODEL_RANDOM)
+    parser.add_argument("--burst-length", type=int, default=3)
     parser.add_argument("--output", default="results/arqp_loss_experiment.csv")
     parser.add_argument("--verbose", action="store_true")
     return parser.parse_args()
 
 
-def run_trial(drop_rate: float, security_mode: SecurityMode, seed: int, verbose: bool = False) -> dict[str, float]:
-    rng = random.Random(seed)
+def percentile(values: list[float], percentile_value: float) -> float:
+    if not values:
+        return 0.0
+    ordered = sorted(values)
+    index = min(len(ordered) - 1, max(0, int(round((len(ordered) - 1) * percentile_value))))
+    return ordered[index]
+
+
+def run_trial(
+    drop_rate: float,
+    security_mode: SecurityMode,
+    seed: int,
+    verbose: bool = False,
+    payloads: list[bytes] | None = None,
+    priority_names: list[str] | None = None,
+    loss_model: str = LOSS_MODEL_RANDOM,
+    burst_length: int = 3,
+) -> dict[str, float]:
+    payloads = payloads if payloads is not None else PAYLOADS
+    priority_names = priority_names if priority_names is not None else PRIORITY_NAMES
+    loss = build_loss_model(drop_rate, seed, loss_model, burst_length)
     client_transport = MemoryTransport()
     server_transport = MemoryTransport()
     client = ARQPConnection(client_transport, peer=("server", 9000), connection_id=123, security_mode=security_mode)
+    client.metrics.metrics.loss_rate = drop_rate
     server = ARQPConnection(
         server_transport,
         connection_id=123,
@@ -74,37 +175,66 @@ def run_trial(drop_rate: float, security_mode: SecurityMode, seed: int, verbose:
         fec_debug_side="test" if verbose else None,
     )
 
-    priorities = [Priority[name] for name in PRIORITY_NAMES]
+    priorities = [Priority[name] for name in priority_names]
+    send_time_ms_by_seq: dict[int, float] = {}
 
-    for i, payload in enumerate(PAYLOADS):
-        client.send_data(payload, priorities[i], tick=i)
+    for i, payload in enumerate(payloads):
+        seq = client.send_data(payload, priorities[i], tick=i)
+        send_time_ms_by_seq[seq] = i * 1.0
 
-    expected_client_data = len(PAYLOADS)
+    expected_client_data = len(payloads)
     server.metrics.set_expected_data_packets(expected_client_data)
     delivered_to_server = []
-    for raw, addr in client_transport.sent:
-        packet = safe_decode_for_experiment(server, raw, client.tx_direction_id, verbose)
-        if packet is None:
-            continue
-        if packet.packet_type == PacketType.DATA and rng.random() < drop_rate:
-            if verbose:
-                print(f"drop-test type=DATA seq={packet.seq} reason=random")
-            continue
-        server_transport.incoming.append((raw, ("client", 50000)))
+    delivery_latency_ms_by_seq: dict[int, float] = {}
+    network_arrival_ms_by_seq: dict[int, float] = {}
+    client_sent_cursor = deliver_client_packets_to_server(
+        client,
+        server,
+        client_transport,
+        server_transport,
+        0,
+        loss,
+        10.0,
+        network_arrival_ms_by_seq,
+        verbose,
+    )
+    drain_server_application(server, delivered_to_server, 12.0, send_time_ms_by_seq, delivery_latency_ms_by_seq)
 
-    while True:
-        item = server.recv_once()
-        if item is None:
+    server_sent_cursor = 0
+    for recovery_round in range(3):
+        force_pending_nacks_due(server)
+        server.recv_once()
+        server_sent_cursor = deliver_server_nacks_to_client(
+            client,
+            server,
+            client_transport,
+            server_transport,
+            server_sent_cursor,
+            verbose,
+        )
+        if len(client_transport.sent) == client_sent_cursor:
             break
-        packet, addr = item
-        delivered_to_server.append(packet)
-        if packet.packet_type == PacketType.DATA and packet.payload:
-            server.peer = addr
-            server.send_data(b"server-echo:" + packet.payload, packet.priority)
-
-    for pending in server.pending_nacks.values():
-        pending.due_at_ms = 0
-    server.recv_once()
+        round_network_time_ms = 45.0 + recovery_round * 25.0
+        client_sent_cursor = deliver_client_packets_to_server(
+            client,
+            server,
+            client_transport,
+            server_transport,
+            client_sent_cursor,
+            loss,
+            round_network_time_ms,
+            network_arrival_ms_by_seq,
+            verbose,
+        )
+        drain_server_application(
+            server,
+            delivered_to_server,
+            round_network_time_ms + 2.0,
+            send_time_ms_by_seq,
+            delivery_latency_ms_by_seq,
+        )
+        if not server.pending_nacks:
+            break
 
     delivered_to_client = 0
     for raw, addr in server_transport.sent:
@@ -116,11 +246,13 @@ def run_trial(drop_rate: float, security_mode: SecurityMode, seed: int, verbose:
 
     metrics = server.metrics.metrics
     client_metrics = client.metrics.metrics
-    delivered_data_packets = [
-        packet for packet in delivered_to_server
+    delivered_data_by_seq = {
+        packet.seq: packet
+        for packet in delivered_to_server
         if packet.packet_type == PacketType.DATA
-    ]
-    expected_data_packets = len(PAYLOADS)
+    }
+    delivered_data_packets = list(delivered_data_by_seq.values())
+    expected_data_packets = len(payloads)
     delivered_data_count = len(delivered_data_packets)
     expected_r2_packets = sum(1 for priority in priorities if priority == Priority.R2_PROTECTED)
     delivered_r2_packets = sum(1 for packet in delivered_data_packets if packet.priority == Priority.R2_PROTECTED)
@@ -134,6 +266,7 @@ def run_trial(drop_rate: float, security_mode: SecurityMode, seed: int, verbose:
     total_bytes = total_payload_bytes + total_overhead_bytes
     critical_sent = sum(1 for priority in priorities if priority in {Priority.R2_PROTECTED, Priority.R3_CRITICAL})
     critical_received = sum(1 for packet in delivered_data_packets if packet.priority in {Priority.R2_PROTECTED, Priority.R3_CRITICAL})
+    latency_values = list(delivery_latency_ms_by_seq.values())
     return {
         "sent_packets": metrics.sent_packets + client.metrics.metrics.sent_packets,
         "received_packets": metrics.received_packets + client.metrics.metrics.received_packets,
@@ -170,6 +303,8 @@ def run_trial(drop_rate: float, security_mode: SecurityMode, seed: int, verbose:
         "payload_bytes": total_payload_bytes,
         "overhead_ratio": total_overhead_bytes / total_bytes if total_bytes else 0.0,
         "critical_delivery_rate": critical_received / critical_sent if critical_sent else 1.0,
+        "average_delivery_latency_ms": sum(latency_values) / len(latency_values) if latency_values else 0.0,
+        "p95_delivery_latency_ms": percentile(latency_values, 0.95),
         "delivered_to_client": delivered_to_client,
     }
 
@@ -211,6 +346,8 @@ FIELDS = [
     "payload_bytes",
     "overhead_ratio",
     "critical_delivery_rate",
+    "average_delivery_latency_ms",
+    "p95_delivery_latency_ms",
 ]
 
 
@@ -220,12 +357,25 @@ def run_experiment(
     security_mode: SecurityMode,
     output: str | Path = "results/arqp_results.csv",
     verbose: bool = False,
+    payloads: list[bytes] | None = None,
+    priority_names: list[str] | None = None,
+    loss_model: str = LOSS_MODEL_RANDOM,
+    burst_length: int = 3,
 ) -> list[dict[str, float]]:
     rows = []
     for drop_rate in drop_rates:
         totals: dict[str, float] = {}
         for trial in range(trials):
-            result = run_trial(drop_rate, security_mode, seed=trial, verbose=verbose)
+            result = run_trial(
+                drop_rate,
+                security_mode,
+                seed=trial,
+                verbose=verbose,
+                payloads=payloads,
+                priority_names=priority_names,
+                loss_model=loss_model,
+                burst_length=burst_length,
+            )
             for key, value in result.items():
                 totals[key] = totals.get(key, 0.0) + value
         row = {"drop_rate": drop_rate}
@@ -253,7 +403,15 @@ def print_rows(rows: list[dict[str, float]], output: str | Path) -> None:
 def main() -> None:
     args = parse_args()
     security_mode = SecurityMode.parse(args.security)
-    rows = run_experiment(args.drop_rates, args.trials, security_mode, args.output, args.verbose)
+    rows = run_experiment(
+        args.drop_rates,
+        args.trials,
+        security_mode,
+        args.output,
+        args.verbose,
+        loss_model=args.loss_model,
+        burst_length=args.burst_length,
+    )
     print_rows(rows, args.output)
 
 

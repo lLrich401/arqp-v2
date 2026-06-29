@@ -8,7 +8,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from arqp import SecurityMode
-from common import DEFAULT_DROP_RATES, write_csv
+from common import DEFAULT_DROP_RATES, LOSS_MODEL_BURST, LOSS_MODEL_RANDOM, write_csv
 from run_loss_experiment import run_experiment as run_arqp_experiment
 from tcp_baseline import run_experiment as run_tcp_experiment
 from udp_baseline import run_experiment as run_udp_experiment
@@ -32,6 +32,10 @@ SUMMARY_FIELDS = [
     "arqp_recovery_success_count",
     "r2_true_final_loss_rate",
     "r3_true_final_loss_rate",
+    "arqp_average_delivery_latency_ms",
+    "arqp_p95_delivery_latency_ms",
+    "udp_average_delivery_latency_ms",
+    "udp_p95_delivery_latency_ms",
     "tcp_average_latency_ms",
     "tcp_p95_latency_ms",
 ]
@@ -42,6 +46,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--security", choices=["none", "hmac", "aead"], default="hmac")
     parser.add_argument("--trials", type=int, default=50)
     parser.add_argument("--drop-rates", type=float, nargs="+", default=DEFAULT_DROP_RATES)
+    parser.add_argument("--loss-model", choices=[LOSS_MODEL_RANDOM, LOSS_MODEL_BURST], default=LOSS_MODEL_RANDOM)
+    parser.add_argument("--burst-length", type=int, default=3)
     parser.add_argument("--results-dir", default="results")
     return parser.parse_args()
 
@@ -83,6 +89,10 @@ def build_summary(
                 "arqp_recovery_success_count": arqp_row.get("recovery_success_count", 0.0),
                 "r2_true_final_loss_rate": arqp_row.get("r2_true_final_loss_rate", 0.0),
                 "r3_true_final_loss_rate": arqp_row.get("r3_true_final_loss_rate", 0.0),
+                "arqp_average_delivery_latency_ms": arqp_row.get("average_delivery_latency_ms", 0.0),
+                "arqp_p95_delivery_latency_ms": arqp_row.get("p95_delivery_latency_ms", 0.0),
+                "udp_average_delivery_latency_ms": udp_row.get("average_delivery_latency_ms", 0.0),
+                "udp_p95_delivery_latency_ms": udp_row.get("p95_delivery_latency_ms", 0.0),
                 "tcp_average_latency_ms": tcp_row.get("average_latency_ms", 0.0),
                 "tcp_p95_latency_ms": tcp_row.get("p95_latency_ms", 0.0),
             }
@@ -96,8 +106,21 @@ def main() -> None:
     results_dir.mkdir(parents=True, exist_ok=True)
     security_mode = SecurityMode.parse(args.security)
 
-    arqp_rows = run_arqp_experiment(args.drop_rates, args.trials, security_mode, results_dir / "arqp_results.csv")
-    udp_rows = run_udp_experiment(args.drop_rates, args.trials, results_dir / "udp_results.csv")
+    arqp_rows = run_arqp_experiment(
+        args.drop_rates,
+        args.trials,
+        security_mode,
+        results_dir / "arqp_results.csv",
+        loss_model=args.loss_model,
+        burst_length=args.burst_length,
+    )
+    udp_rows = run_udp_experiment(
+        args.drop_rates,
+        args.trials,
+        results_dir / "udp_results.csv",
+        loss_model=args.loss_model,
+        burst_length=args.burst_length,
+    )
     tcp_rows = run_tcp_experiment(args.drop_rates, args.trials, results_dir / "tcp_results.csv")
     summary_rows = build_summary(args.drop_rates, arqp_rows, udp_rows, tcp_rows)
     write_csv(results_dir / "summary.csv", SUMMARY_FIELDS, summary_rows)

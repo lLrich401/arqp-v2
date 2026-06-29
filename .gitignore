@@ -28,6 +28,10 @@ results/*
 !results/udp_results.csv
 !results/tcp_results.csv
 !results/summary.csv
+!results/burst/
+results/burst/*
+!results/burst/summary.csv
+!results/traffic_mix_results.csv
 !results/final_loss_rate.png
 !results/true_final_loss_rate.png
 !results/critical_delivery_rate.png
