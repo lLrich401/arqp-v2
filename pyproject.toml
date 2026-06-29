@@ -9,6 +9,10 @@ description = "ARQP-v2 research prototype for priority-aware realtime recovery o
 readme = "README.md"
 requires-python = ">=3.10"
 authors = [{ name = "lLrich" }]
+license = { file = "LICENSE" }
+classifiers = [
+    "License :: OSI Approved :: MIT License",
+]
 dependencies = [
     "cryptography>=42.0.0",
     "matplotlib>=3.8.0",
