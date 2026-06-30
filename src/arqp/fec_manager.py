@@ -10,7 +10,7 @@ from .fec import (
     decode_repair_payload_metadata,
     encode_repair_payload,
     fec_coefficient,
-    gf_mul,
+    gf_mul_table,
     recover_one_missing,
     solve_recovery_matrix,
 )
@@ -57,9 +57,11 @@ class FECGroupManager:
         self.debug = debug
         self.groups: dict[FECGroupKey, list[Packet]] = defaultdict(list)
         self._next_group_id: dict[Priority, int] = defaultdict(lambda: 1)
+        self.loss_rate_by_priority: dict[Priority, float] = {}
 
     def add_packet(self, packet: Packet) -> FECGroupKey | None:
-        if not self._fec_enabled(packet.priority, self.loss_rate):
+        loss_rate = self.effective_loss_rate(packet.priority)
+        if not self._fec_enabled(packet.priority, loss_rate):
             packet.fec_group_id = 0
             packet.fec_index = 0
             packet.fec_k = 0
@@ -76,7 +78,7 @@ class FECGroupManager:
         packet.fec_group_id = group_id
         packet.fec_index = len(group)
         packet.fec_k = policy.group_size
-        packet.fec_m = self.repair_count(packet.priority, self.loss_rate)
+        packet.fec_m = self.repair_count(packet.priority, loss_rate)
         group.append(packet)
         if self.debug:
             print(
@@ -94,7 +96,7 @@ class FECGroupManager:
         group_id: int,
         metrics: NetworkMetrics | None = None,
     ) -> bool:
-        loss_rate = self.adaptive_loss_rate(metrics) if metrics is not None else self.loss_rate
+        loss_rate = self.effective_loss_rate(priority, metrics)
         if not self._fec_enabled(priority, loss_rate):
             return False
         policy = self.policy(priority)
@@ -102,10 +104,20 @@ class FECGroupManager:
         group = self._valid_group_packets(key)
         return len(group) >= policy.group_size
 
-    def update_from_metrics(self, metrics: NetworkMetrics) -> float:
+    def update_from_metrics(self, metrics: NetworkMetrics, priority: Priority | None = None) -> float:
         observed = self.adaptive_loss_rate(metrics)
-        self.loss_rate = max(observed, self.loss_rate * LOSS_DECAY_FACTOR)
-        return self.loss_rate
+        if priority is None:
+            self.loss_rate = max(observed, self.loss_rate * LOSS_DECAY_FACTOR)
+            return self.loss_rate
+
+        current = self.loss_rate_by_priority.get(priority, self.loss_rate * LOSS_DECAY_FACTOR)
+        updated = max(observed, current * LOSS_DECAY_FACTOR)
+        self.loss_rate_by_priority[priority] = updated
+        return updated
+
+    def effective_loss_rate(self, priority: Priority, metrics: NetworkMetrics | None = None) -> float:
+        observed = self.adaptive_loss_rate(metrics) if metrics is not None else 0.0
+        return max(observed, self.loss_rate_by_priority.get(priority, self.loss_rate))
 
     def adaptive_loss_rate(self, metrics: NetworkMetrics) -> float:
         observed = max(metrics.loss_rate, metrics.raw_loss_rate)
@@ -127,7 +139,7 @@ class FECGroupManager:
         if len(group) < policy.group_size:
             return []
 
-        fec_m = self.repair_count(priority, self.loss_rate)
+        fec_m = self.repair_count(priority, self.effective_loss_rate(priority))
         return [
             Packet(
                 PacketType.FEC,
@@ -208,10 +220,11 @@ class FECGroupManager:
             rhs = bytearray(repair)
             for packet in known_by_index.values():
                 coefficient = fec_coefficient(repair_index, packet.fec_index)
+                table = gf_mul_table(coefficient)
                 if len(packet.payload) > len(rhs):
                     rhs.extend(b"\x00" * (len(packet.payload) - len(rhs)))
                 for offset, value in enumerate(packet.payload):
-                    rhs[offset] ^= gf_mul(value, coefficient)
+                    rhs[offset] ^= table[value]
 
             rows.append([fec_coefficient(repair_index, missing_index) for missing_index in missing_indexes])
             rhs_chunks.append(bytes(rhs))

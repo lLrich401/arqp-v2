@@ -213,6 +213,20 @@ def test_adaptive_fec_uses_raw_loss_to_enable_r1_fec():
     assert key == FECGroupKey(Priority.R1_FRESH, 1)
 
 
+def test_priority_scoped_loss_estimate_does_not_enable_unseen_r1_fec():
+    manager = FECGroupManager(123, loss_rate=0.0)
+    metrics = NetworkMetrics(loss_rate=0.20, raw_loss_rate=0.20)
+
+    effective = manager.update_from_metrics(metrics, Priority.R2_PROTECTED)
+    r2_key = manager.add_packet(make_data(Priority.R2_PROTECTED, 1, b"r2"))
+    r1_key = manager.add_packet(make_data(Priority.R1_FRESH, 2, b"r1"))
+
+    assert effective == 0.20
+    assert r2_key == FECGroupKey(Priority.R2_PROTECTED, 1)
+    assert r1_key is None
+    assert manager.effective_loss_rate(Priority.R1_FRESH) == 0.0
+
+
 def test_adaptive_fec_uses_final_loss_to_raise_r2_repairs():
     manager = FECGroupManager(123, loss_rate=0.0)
     metrics = NetworkMetrics(loss_rate=0.01, raw_loss_rate=0.01, final_loss_rate=0.30)

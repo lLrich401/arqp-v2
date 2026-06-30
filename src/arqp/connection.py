@@ -141,6 +141,7 @@ class ARQPConnection:
         self.metrics = MetricsTracker()
         self.nack_limiter = NackLimiter()
         self.sent_cache: dict[int, Packet] = {}
+        self._sent_cache_order: deque[int] = deque()
         self.fec_manager = FECGroupManager(self.connection_id, debug=fec_debug_side is not None and fec_debug_side != "server")
         self.fec_groups = self.fec_manager.groups
         self.received_fec: dict[FECGroupKey, list[Packet]] = defaultdict(list)
@@ -183,7 +184,7 @@ class ARQPConnection:
             deadline_ms=policy.deadline_ms,
             sent_at_ms=now_ms_epoch(),
         )
-        self.fec_manager.update_from_metrics(self.metrics.metrics)
+        self.fec_manager.update_from_metrics(self.metrics.metrics, priority)
         fec_key = self.fec_manager.add_packet(packet)
 
         self.next_seq += 1
@@ -191,7 +192,7 @@ class ARQPConnection:
         if fec_key is not None and self.fec_manager.should_emit_repair(priority, fec_key.group_id, self.metrics.metrics):
             self._emit_fec_repair(fec_key, self.peer)
         if policy.require_ack or policy.allow_nack_repair:
-            self.sent_cache[packet.seq] = packet
+            self._cache_sent_packet(packet)
         self._cleanup_state()
         return packet.seq
 
@@ -221,18 +222,43 @@ class ARQPConnection:
         self.metrics.on_sent(len(packet.payload), header_overhead, packet.packet_type)
 
     def recv_once(self) -> tuple[Packet, Address] | None:
-        if self._app_queue:
-            return self._app_queue.popleft()
+        items = self.recv_many(1)
+        return items[0] if items else None
 
-        try:
-            raw, addr = self.transport.recv(MAX_PACKET_SIZE)
-        except TimeoutError:
-            self._flush_pending_nacks()
-            self._cleanup_state()
-            if self._app_queue:
-                return self._app_queue.popleft()
-            return None
+    def recv_many(self, max_packets: int = 64) -> list[tuple[Packet, Address]]:
+        if max_packets <= 0:
+            return []
+        delivered: list[tuple[Packet, Address]] = []
+        self._drain_app_queue(delivered, max_packets)
+        if len(delivered) >= max_packets:
+            return delivered
 
+        processed_wire_packets = 0
+        while len(delivered) < max_packets and processed_wire_packets < max_packets:
+            try:
+                raw, addr = self.transport.recv(MAX_PACKET_SIZE)
+            except TimeoutError:
+                break
+
+            processed_wire_packets += 1
+            item = self._process_incoming_raw(raw, addr)
+            self._drain_app_queue(delivered, max_packets)
+            if item is None:
+                continue
+            if len(delivered) < max_packets:
+                delivered.append(item)
+            else:
+                self._app_queue.append(item)
+
+        self._flush_pending_nacks()
+        self._cleanup_state()
+        return delivered
+
+    def _drain_app_queue(self, delivered: list[tuple[Packet, Address]], max_packets: int) -> None:
+        while self._app_queue and len(delivered) < max_packets:
+            delivered.append(self._app_queue.popleft())
+
+    def _process_incoming_raw(self, raw: bytes, addr: Address) -> tuple[Packet, Address] | None:
         try:
             packet = self.decode_incoming_packet(raw)
         except (InvalidTag, ValueError):
@@ -240,15 +266,11 @@ class ARQPConnection:
             self.metrics.on_auth_failed()
             self.metrics.on_dropped()
             self._debug_loss("auth-fail action=drop")
-            self._flush_pending_nacks()
-            self._cleanup_state()
             return None
 
         self.metrics.on_wire_received(packet.packet_type)
         if not self._accept_incoming_packet(packet, addr):
             self.metrics.on_dropped(packet.packet_type)
-            self._flush_pending_nacks()
-            self._cleanup_state()
             return None
 
         deliver_packet = True
@@ -258,15 +280,8 @@ class ARQPConnection:
 
         if deliver_packet:
             self.metrics.on_received(packet.packet_type)
-        else:
-            self.metrics.on_dropped(packet.packet_type)
-
-        self._flush_pending_nacks()
-        self._cleanup_state()
-        if self._app_queue:
-            return self._app_queue.popleft()
-        if deliver_packet:
             return packet, addr
+        self.metrics.on_dropped(packet.packet_type)
         return None
 
     def decode_incoming_packet(self, raw: bytes, sender_direction_id: int | None = None) -> Packet:
@@ -438,12 +453,14 @@ class ARQPConnection:
         ranges = self._decode_nack_ranges(packet.payload)
         if ranges is None:
             return True
+        now = now_ms_epoch()
         for seq in self._iter_nack_ranges(ranges):
             old = self.sent_cache.get(seq)
-            if old and not old.is_expired():
+            if old and self._can_retransmit_before_deadline(old, now):
                 self.metrics.metrics.retransmitted_packets += 1
-                old.sent_at_ms = now_ms_epoch()
                 self._send_packet(old, addr)
+            elif old:
+                self._debug_loss(f"retransmit-skip-expired seq={seq} action=drop")
         return True
 
     def _handle_fec(self, packet: Packet, addr: Address) -> bool:
@@ -717,6 +734,10 @@ class ARQPConnection:
         )
         self._debug_loss(f"pending-nack priority={priority.name} missing_seq={seq} wait_ms={wait_ms}")
 
+    def _cache_sent_packet(self, packet: Packet) -> None:
+        self.sent_cache[packet.seq] = packet
+        self._sent_cache_order.append(packet.seq)
+
     def _flush_pending_nacks(self) -> None:
         if not self.pending_nacks:
             return
@@ -756,13 +777,15 @@ class ARQPConnection:
         for seq in expired_sent:
             self.sent_cache.pop(seq, None)
         if len(self.sent_cache) > MAX_SENT_CACHE_SIZE:
-            overflow = len(self.sent_cache) - MAX_SENT_CACHE_SIZE
-            oldest = sorted(
-                self.sent_cache,
-                key=lambda seq: (self.sent_cache[seq].sent_at_ms, seq),
-            )[:overflow]
-            for seq in oldest:
-                self.sent_cache.pop(seq, None)
+            while self._sent_cache_order and len(self.sent_cache) > MAX_SENT_CACHE_SIZE:
+                old_seq = self._sent_cache_order.popleft()
+                self.sent_cache.pop(old_seq, None)
+            while len(self.sent_cache) > MAX_SENT_CACHE_SIZE:
+                oldest_seq = min(self.sent_cache, key=lambda seq: (self.sent_cache[seq].sent_at_ms, seq))
+                self.sent_cache.pop(oldest_seq, None)
+
+        while self._sent_cache_order and self._sent_cache_order[0] not in self.sent_cache:
+            self._sent_cache_order.popleft()
 
         for seq, pending in list(self.pending_nacks.items()):
             if now - pending.created_at_ms > ttl:
@@ -812,6 +835,16 @@ class ARQPConnection:
     def _fec_wait_ms(self) -> int:
         metrics = self.metrics.metrics
         return max(20, int(metrics.smoothed_rtt_ms * 0.5 + metrics.jitter_ms * 0.25))
+
+    def _can_retransmit_before_deadline(self, packet: Packet, now_ms: int) -> bool:
+        if packet.deadline_ms <= 0 or packet.sent_at_ms <= 0:
+            return True
+        estimated_arrival_ms = now_ms - packet.sent_at_ms + self._estimated_one_way_delay_ms()
+        return estimated_arrival_ms <= packet.deadline_ms
+
+    def _estimated_one_way_delay_ms(self) -> int:
+        metrics = self.metrics.metrics
+        return max(1, int(metrics.smoothed_rtt_ms * 0.5 + metrics.jitter_ms))
 
     def _record_control_packet(self, packet: Packet) -> bool:
         if packet.seq in self.control_received:

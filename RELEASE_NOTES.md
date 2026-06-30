@@ -7,16 +7,20 @@
 - Added `experiments/arqp_benchmark.py` for local packet encode/decode and in-process connection loopback benchmarks.
 - Reduced packet HMAC overhead by signing header and payload chunks without concatenating them first.
 - Reused `struct.Struct` instances for packet headers and control payloads.
+- Reused `struct.Struct` instances for FEC repair metadata and cached GF(256) multiplication tables.
 - Reused the UDP receive buffer through `recvfrom_into`.
+- Added `recv_many()` for batched receive processing with one pending-NACK flush and cleanup pass per batch.
 - Switched the application receive queue to `deque` for constant-time delivery.
-- Made FEC adaptation consume raw/final loss and jitter-aware effective loss estimates.
+- Made FEC adaptation consume raw/final loss and jitter-aware per-priority effective loss estimates.
 - Coalesced due NACKs into range payloads and added jitter-aware exponential NACK backoff.
+- Skipped retransmission of cached DATA packets that can no longer meet their realtime deadline.
 - Added deadline success/miss metrics to ARQP, UDP, TCP-like experiments, and summary CSV output.
 - Updated the TCP-like baseline to model retransmission latency and realtime deadline misses while preserving high delivery rate.
 - Extended default experiment drop rates to `0.0..0.8` and default all-experiment trials to `300`.
 - Added recovery attempt/success/failure rates and recovered critical/normal packet counters.
 - Added deadline and presentation-oriented plots.
 - Added experiment, protocol spec, threat model, SDG use-case, security, and contributing documentation.
+- Added benchmark smoke tests and Linux `netem` reproducibility profiles.
 - Strengthened the AEAD development-key warning when `ARQP_SHARED_KEY` is not set.
 
 ## v1.0.0rc1

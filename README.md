@@ -104,10 +104,13 @@ ARQP-v2 does not claim to be better than TCP in all cases. It focuses on realtim
 * FEC group key: `(priority, fec_group_id)`
 * FEC payload length metadata
 * FEC shard sequence metadata for trailing-loss recovery
+* Per-priority adaptive FEC loss estimates
 * Binary payload preservation, including payloads ending in `\x00`
 * Pending NACK window: `max(20ms, smoothed_rtt_ms * 0.5)`
 * NACK cancellation after successful FEC recovery
+* Deadline-aware retransmission skip for packets that can no longer arrive in time
 * Recovered DATA delivery into the application receive path
+* Batch receive API: `recv_many(max_packets=64)`
 * Deadline enforcement using serialized `sent_at_ms`
 * Replay-window duplicate DATA/control suppression
 * Separate wire, accepted, and dropped receive metrics
@@ -309,15 +312,15 @@ python experiments/run_all_experiments.py --security aead --trials 300 --deadlin
 | drop_rate | ARQP-v2 final loss | UDP final loss | ARQP-v2 critical delivery | UDP critical delivery | ARQP-v2 overhead ratio |
 | --------: | -----------------: | -------------: | ------------------------: | --------------------: | ---------------------: |
 | 0.00 | 0.0000 | 0.0000 | 1.0000 | 1.0000 | 0.7645 |
-| 0.05 | 0.0092 | 0.0521 | 0.9958 | 0.9358 | 0.7839 |
-| 0.10 | 0.0233 | 0.0996 | 0.9867 | 0.8900 | 0.7887 |
-| 0.20 | 0.0542 | 0.1929 | 0.9942 | 0.8025 | 0.8114 |
-| 0.30 | 0.1000 | 0.2942 | 0.9808 | 0.7125 | 0.8204 |
-| 0.40 | 0.1663 | 0.3917 | 0.9600 | 0.6175 | 0.8282 |
-| 0.50 | 0.2504 | 0.4950 | 0.9017 | 0.5092 | 0.8341 |
-| 0.60 | 0.3550 | 0.6017 | 0.8142 | 0.3958 | 0.8380 |
-| 0.70 | 0.4892 | 0.7008 | 0.6792 | 0.3025 | 0.8410 |
-| 0.80 | 0.6517 | 0.8058 | 0.4892 | 0.1992 | 0.8446 |
+| 0.05 | 0.0071 | 0.0521 | 1.0000 | 0.9358 | 0.7842 |
+| 0.10 | 0.0167 | 0.0996 | 1.0000 | 0.8900 | 0.7896 |
+| 0.20 | 0.0512 | 0.1929 | 1.0000 | 0.8025 | 0.8117 |
+| 0.30 | 0.0904 | 0.2942 | 1.0000 | 0.7125 | 0.8214 |
+| 0.40 | 0.1488 | 0.3917 | 0.9950 | 0.6175 | 0.8299 |
+| 0.50 | 0.2167 | 0.4950 | 0.9692 | 0.5092 | 0.8373 |
+| 0.60 | 0.3104 | 0.6017 | 0.9033 | 0.3958 | 0.8423 |
+| 0.70 | 0.4417 | 0.7008 | 0.7742 | 0.3025 | 0.8455 |
+| 0.80 | 0.6150 | 0.8058 | 0.5625 | 0.1992 | 0.8481 |
 <!-- arqp-results:end -->
 
 In the simulated lossy environment, ARQP-v2 reduces final packet loss compared with the UDP baseline across the tested non-zero drop rates.
@@ -449,7 +452,7 @@ pytest
 Expected result:
 
 ```text
-97 passed
+103 passed
 ```
 
 ---
@@ -463,6 +466,7 @@ Before publishing or submitting the project, verify:
 * `python -m build` succeeds
 * wheel install/import smoke check succeeds
 * `python experiments/arqp_benchmark.py --mode all --count 1000 --json` runs
+* benchmark smoke tests cover packet encode/decode and in-memory loopback paths
 * `python experiments/run_all_experiments.py --security aead --trials 300 --deadline-ms 100 --drop-rates 0.0 0.05 0.1 0.2 0.3 0.4 0.5 0.6 0.7 0.8 --results-dir results` runs
 * `python experiments/plot_results.py --results-dir results` runs
 * example client/server smoke test passes

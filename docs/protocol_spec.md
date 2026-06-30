@@ -50,6 +50,7 @@ HMAC mode appends a 16-byte truncated HMAC tag after the header. AEAD mode encry
 - Successful FEC recovery cancels pending NACKs.
 - Due NACKs are coalesced into range payloads.
 - NACK repeats use jitter-aware exponential backoff.
+- Retransmission is skipped when the cached DATA packet can no longer arrive before its realtime deadline.
 - Decoding rejects ranges that expand beyond `1024` sequence numbers.
 
 ## Security Modes

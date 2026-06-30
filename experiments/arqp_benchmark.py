@@ -146,16 +146,16 @@ def loopback_benchmark(count: int, payload_size: int, security_mode: SecurityMod
             client.send_data(payload, priority=priority, tick=seq)
             move_all_sent(client_transport, server_transport, client_addr)
             while True:
-                item = server.recv_once()
-                if item is None:
+                items = server.recv_many()
+                if not items:
                     break
-                packet, _addr = item
-                if packet.packet_type == PacketType.DATA:
-                    delivered += 1
-                    latencies_ms.append((time.perf_counter_ns() - start_ns) / 1_000_000)
+                for packet, _addr in items:
+                    if packet.packet_type == PacketType.DATA:
+                        delivered += 1
+                        latencies_ms.append((time.perf_counter_ns() - start_ns) / 1_000_000)
             move_all_sent(server_transport, client_transport, server_addr)
-            while client.recv_once() is not None:
-                pass
+            while client.recv_many():
+                continue
         if delivered != count:
             raise RuntimeError(f"loopback delivered {delivered}/{count} data packets")
 

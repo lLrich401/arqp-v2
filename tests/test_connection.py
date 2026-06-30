@@ -7,6 +7,7 @@ from arqp.connection import (
     FEC_GROUP_K,
     MAX_DATA_SEQ,
     MAX_NACK_EXPANDED_SEQS,
+    MAX_SENT_CACHE_SIZE,
     REPLAY_WINDOW_SIZE,
     STATE_TTL_MS,
     NackLimiter,
@@ -209,6 +210,37 @@ def test_duplicate_control_packet_does_not_reprocess_nack(capsys):
     assert "control-replay type=NACK seq=99 action=drop" in capsys.readouterr().out
 
 
+def test_expired_cached_data_is_not_retransmitted_after_nack(capsys):
+    transport = MemoryTransport()
+    peer = ("127.0.0.1", 9000)
+    conn = ARQPConnection(transport, peer=peer, connection_id=123, fec_debug_side="test")
+    conn.send_data(b"deadline-bound", Priority.R2_PROTECTED)
+    transport.sent.clear()
+    cached = conn.sent_cache[1]
+    cached.sent_at_ms = now_ms_epoch() - 1000
+    cached.deadline_ms = 10
+    nack = Packet(
+        PacketType.NACK,
+        Priority.R3_CRITICAL,
+        123,
+        99,
+        ARQPConnection._encode_nack_ranges([NackRange(1, 1)]),
+    )
+    push_incoming(transport, nack, peer)
+
+    received = conn.recv_once()
+
+    assert received is not None
+    assert received[0].packet_type == PacketType.NACK
+    assert [
+        packet
+        for packet in decode_sent_packets(conn, transport)
+        if packet.packet_type == PacketType.DATA
+    ] == []
+    assert conn.metrics.metrics.retransmitted_packets == 0
+    assert "retransmit-skip-expired seq=1 action=drop" in capsys.readouterr().out
+
+
 def test_send_data_rejects_exhausted_data_sequence_space():
     transport = MemoryTransport()
     conn = ARQPConnection(transport, peer=("127.0.0.1", 9000), connection_id=123)
@@ -237,6 +269,21 @@ def test_wire_and_accepted_receive_metrics_are_separate_for_dropped_data(capsys)
     assert metrics.dropped_packets == 1
     assert metrics.dropped_data_packets == 1
     assert "duplicate-data seq=1 action=drop" in capsys.readouterr().out
+
+
+def test_recv_many_batches_deliverable_packets_and_flushes_once():
+    transport = MemoryTransport()
+    peer = ("127.0.0.1", 9000)
+    conn = ARQPConnection(transport, connection_id=123)
+    for seq in range(1, 4):
+        push_incoming(transport, Packet(PacketType.DATA, Priority.R1_FRESH, 123, seq, f"payload-{seq}".encode()), peer)
+
+    delivered = conn.recv_many(3)
+
+    assert [packet.payload for packet, _addr in delivered] == [b"payload-1", b"payload-2", b"payload-3"]
+    assert transport.incoming == []
+    assert conn.metrics.metrics.wire_received_data_packets == 3
+    assert conn.metrics.metrics.received_data_packets == 3
 
 
 def test_expired_wire_data_is_dropped_using_serialized_sent_timestamp(capsys):
@@ -393,6 +440,31 @@ def test_cleanup_state_removes_expired_cache_and_fec_state():
     assert conn.recovered_data_seqs == set()
     assert conn.acked_data_seqs == set()
     assert conn.nacked_data_seqs == set()
+
+
+def test_cleanup_state_prunes_sent_cache_by_insertion_order():
+    transport = MemoryTransport()
+    conn = ARQPConnection(transport, peer=("127.0.0.1", 9000), connection_id=123)
+    now = now_ms_epoch()
+    for seq in range(1, MAX_SENT_CACHE_SIZE + 3):
+        conn._cache_sent_packet(
+            Packet(
+                PacketType.DATA,
+                Priority.R2_PROTECTED,
+                123,
+                seq,
+                b"x",
+                deadline_ms=STATE_TTL_MS,
+                sent_at_ms=now,
+            )
+        )
+
+    conn._cleanup_state(now)
+
+    assert len(conn.sent_cache) == MAX_SENT_CACHE_SIZE
+    assert 1 not in conn.sent_cache
+    assert 2 not in conn.sent_cache
+    assert MAX_SENT_CACHE_SIZE + 2 in conn.sent_cache
 
 
 def test_none_security_warns_and_blocks_non_loopback_send():

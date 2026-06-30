@@ -13,12 +13,16 @@ FEC_REPAIR_MAGIC = FEC_REPAIR_MAGIC_V2
 FEC_REPAIR_HEADER = "!2sB"
 FEC_LENGTH_FORMAT = "!H"
 FEC_SEQ_FORMAT = "!I"
+FEC_REPAIR_HEADER_STRUCT = struct.Struct(FEC_REPAIR_HEADER)
+FEC_LENGTH_STRUCT = struct.Struct(FEC_LENGTH_FORMAT)
+FEC_SEQ_STRUCT = struct.Struct(FEC_SEQ_FORMAT)
 GF_POLY = 0x11D
 GF_SIZE = 256
 GF_ORDER = GF_SIZE - 1
 
 GF_EXP = [0] * (GF_ORDER * 2)
 GF_LOG = [0] * GF_SIZE
+_GF_MUL_TABLES: dict[int, list[int]] = {}
 
 x = 1
 for i in range(GF_ORDER):
@@ -63,6 +67,14 @@ def gf_mul(a: int, b: int) -> int:
     return GF_EXP[GF_LOG[a] + GF_LOG[b]]
 
 
+def gf_mul_table(coefficient: int) -> list[int]:
+    table = _GF_MUL_TABLES.get(coefficient)
+    if table is None:
+        table = [gf_mul(value, coefficient) for value in range(GF_SIZE)]
+        _GF_MUL_TABLES[coefficient] = table
+    return table
+
+
 def gf_div(a: int, b: int) -> int:
     if b == 0:
         raise ZeroDivisionError("cannot divide by zero in GF(256)")
@@ -86,8 +98,9 @@ def fec_coefficient(repair_index: int, data_index: int) -> int:
 
 def scale_bytes(chunk: bytes, coefficient: int, size: int) -> bytes:
     out = bytearray(size)
+    table = gf_mul_table(coefficient)
     for i, value in enumerate(chunk):
-        out[i] = gf_mul(value, coefficient)
+        out[i] = table[value]
     return bytes(out)
 
 
@@ -104,8 +117,9 @@ def build_weighted_repair(chunks: list[bytes], repair_index: int = 0) -> bytes:
     out = bytearray(max_len)
     for data_index, chunk in enumerate(chunks):
         coefficient = fec_coefficient(repair_index, data_index)
+        table = gf_mul_table(coefficient)
         for i, value in enumerate(chunk):
-            out[i] ^= gf_mul(value, coefficient)
+            out[i] ^= table[value]
     return bytes(out)
 
 
@@ -119,9 +133,9 @@ def build_repair_for_packets(packets: list[Packet], repair_index: int = 0) -> by
 
 def encode_repair_payload(packets: list[Packet], repair_index: int = 0) -> bytes:
     repair = build_repair_for_packets(packets, repair_index)
-    lengths = b"".join(struct.pack(FEC_LENGTH_FORMAT, len(packet.payload)) for packet in packets)
-    seqs = b"".join(struct.pack(FEC_SEQ_FORMAT, packet.seq) for packet in packets)
-    return struct.pack(FEC_REPAIR_HEADER, FEC_REPAIR_MAGIC, len(packets)) + lengths + seqs + repair
+    lengths = b"".join(FEC_LENGTH_STRUCT.pack(len(packet.payload)) for packet in packets)
+    seqs = b"".join(FEC_SEQ_STRUCT.pack(packet.seq) for packet in packets)
+    return FEC_REPAIR_HEADER_STRUCT.pack(FEC_REPAIR_MAGIC, len(packets)) + lengths + seqs + repair
 
 
 def decode_repair_payload(payload: bytes) -> tuple[list[int] | None, bytes]:
@@ -130,34 +144,31 @@ def decode_repair_payload(payload: bytes) -> tuple[list[int] | None, bytes]:
 
 
 def decode_repair_payload_metadata(payload: bytes) -> tuple[list[int] | None, list[int] | None, bytes]:
-    header_size = struct.calcsize(FEC_REPAIR_HEADER)
+    header_size = FEC_REPAIR_HEADER_STRUCT.size
     if len(payload) < header_size:
         return None, None, payload
-    magic, count = struct.unpack(FEC_REPAIR_HEADER, payload[:header_size])
+    magic, count = FEC_REPAIR_HEADER_STRUCT.unpack(payload[:header_size])
     if magic not in {FEC_REPAIR_MAGIC_V1, FEC_REPAIR_MAGIC_V2}:
         return None, None, payload
 
-    lengths_size = count * struct.calcsize(FEC_LENGTH_FORMAT)
+    lengths_size = count * FEC_LENGTH_STRUCT.size
     if len(payload) < header_size + lengths_size:
         return None, None, payload
 
     lengths = [
-        struct.unpack(FEC_LENGTH_FORMAT, payload[header_size + i * 2:header_size + (i + 1) * 2])[0]
+        FEC_LENGTH_STRUCT.unpack_from(payload, header_size + i * FEC_LENGTH_STRUCT.size)[0]
         for i in range(count)
     ]
 
     seqs = None
     repair_offset = header_size + lengths_size
     if magic == FEC_REPAIR_MAGIC_V2:
-        seq_size = struct.calcsize(FEC_SEQ_FORMAT)
+        seq_size = FEC_SEQ_STRUCT.size
         seqs_size = count * seq_size
         if len(payload) < repair_offset + seqs_size:
             return None, None, payload
         seqs = [
-            struct.unpack(
-                FEC_SEQ_FORMAT,
-                payload[repair_offset + i * seq_size:repair_offset + (i + 1) * seq_size],
-            )[0]
+            FEC_SEQ_STRUCT.unpack_from(payload, repair_offset + i * seq_size)[0]
             for i in range(count)
         ]
         repair_offset += seqs_size
@@ -256,6 +267,10 @@ def solve_recovery_matrix(
     selected_rhs = [rhs_chunks[index] for index in selected_rows]
     output_size = max((len(chunk) for chunk in selected_rhs), default=0)
     recovered = [bytearray(output_size) for _ in range(missing_count)]
+    inverse_tables = [
+        [gf_mul_table(coefficient) for coefficient in row]
+        for row in inverse
+    ]
 
     for offset in range(output_size):
         rhs_values = [
@@ -265,7 +280,7 @@ def solve_recovery_matrix(
         for missing_index in range(missing_count):
             value = 0
             for col in range(missing_count):
-                value ^= gf_mul(inverse[missing_index][col], rhs_values[col])
+                value ^= inverse_tables[missing_index][col][rhs_values[col]]
             recovered[missing_index][offset] = value
 
     return [bytes(chunk) for chunk in recovered]

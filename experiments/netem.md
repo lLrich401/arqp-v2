@@ -1,25 +1,51 @@
-# Linux netem 실험 명령어
+# Linux netem profiles
 
-네트워크 손실/지연을 일부러 만들어 ARQP-v2를 실험한다.
+Use these commands on a Linux host or VM to emulate real network loss and
+latency before running the example client/server or packet capture workflows.
+Replace `eth0` with the interface that carries the test traffic.
 
-## 손실 5%, 지연 50ms, 지터 10ms
-
-```bash
-sudo tc qdisc add dev eth0 root netem loss 5% delay 50ms 10ms
-```
-
-## 손실 10%
+## Quick random-loss profile
 
 ```bash
-sudo tc qdisc change dev eth0 root netem loss 10% delay 80ms 20ms
+sudo tc qdisc replace dev eth0 root netem loss 5% delay 50ms 10ms distribution normal
 ```
 
-## 설정 제거
+## Heavy random-loss profile
+
+```bash
+sudo tc qdisc replace dev eth0 root netem loss 30% delay 80ms 20ms distribution normal
+```
+
+## Burst-loss profile
+
+```bash
+sudo tc qdisc replace dev eth0 root netem loss 10% 40% delay 60ms 15ms distribution normal
+```
+
+The second loss value is correlation. Higher correlation creates clustered loss
+and is a useful stress test for the current FEC/NACK recovery limits.
+
+## High-jitter realtime profile
+
+```bash
+sudo tc qdisc replace dev eth0 root netem loss 5% delay 40ms 80ms distribution normal
+```
+
+This profile is useful for checking deadline miss behavior even when final
+delivery remains high.
+
+## Cleanup
 
 ```bash
 sudo tc qdisc del dev eth0 root
 ```
 
-## 주의
+## Notes
 
-WSL에서는 netem 제어가 제한될 수 있다. 가능하면 Linux VM 2개를 두고 실험하는 것이 좋다.
+- WSL often cannot control `netem` reliably. Prefer two Linux VMs or a Linux
+  host with a separate test interface.
+- Keep the same random seed and experiment arguments when comparing CSV/PNG
+  outputs.
+- Deadline-sensitive runs should record both `delivery_rate` and
+  `deadline_miss_rate`; late packets are failures for realtime workloads even
+  when they eventually arrive.

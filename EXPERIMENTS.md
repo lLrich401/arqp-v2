@@ -9,6 +9,15 @@ python experiments/run_all_experiments.py --security aead --trials 300 --deadlin
 python experiments/plot_results.py --results-dir results
 ```
 
+Local microbenchmarks are available for packet encode/decode and in-memory
+connection loopback overhead:
+
+```powershell
+python experiments/arqp_benchmark.py --mode all --count 1000 --payload-size 128 --json
+```
+
+For Linux network emulation profiles, see `experiments/netem.md`.
+
 Outputs:
 
 - `results/arqp_results.csv`
@@ -68,3 +77,7 @@ python -m pytest
 python -m compileall -q src tests examples experiments
 python -m build
 ```
+
+When comparing real-network profiles, record the exact `tc netem` profile,
+security mode, trial count, drop-rate list, and deadline value beside the CSV
+and PNG outputs.
