@@ -30,15 +30,25 @@ def test_r0_is_not_added_to_fec_group():
     assert packet.fec_group_id == 0
 
 
-def test_r2_emits_fec_by_default():
+def test_r2_skips_fec_at_zero_loss_to_reduce_overhead():
     manager = FECGroupManager(123, loss_rate=0.0)
+    packets = [make_data(Priority.R2_PROTECTED, i + 1, f"r2-{i}".encode()) for i in range(4)]
+
+    keys = [manager.add_packet(packet) for packet in packets]
+
+    assert keys == [None, None, None, None]
+    assert manager.build_repair_packets(Priority.R2_PROTECTED, 1) == []
+
+
+def test_r2_emits_fec_when_loss_is_observed():
+    manager = FECGroupManager(123, loss_rate=0.05)
     packets = [make_data(Priority.R2_PROTECTED, i + 1, f"r2-{i}".encode()) for i in range(4)]
 
     for packet in packets:
         key = manager.add_packet(packet)
 
     assert key is not None
-    assert manager.should_emit_repair(Priority.R2_PROTECTED, key.group_id, NetworkMetrics(loss_rate=0.0))
+    assert manager.should_emit_repair(Priority.R2_PROTECTED, key.group_id, NetworkMetrics(loss_rate=0.05))
     repairs = manager.build_repair_packets(Priority.R2_PROTECTED, key.group_id)
     assert len(repairs) == 1
     assert repairs[0].fec_m == 1
@@ -83,7 +93,7 @@ def test_r1_high_loss_emits_fec():
 
 
 def test_repair_payload_matches_xor_result():
-    manager = FECGroupManager(123)
+    manager = FECGroupManager(123, loss_rate=0.05)
     payloads = [b"net-test-ABC", b"packet-77", b"arqp-random-999", b"loss-check-ZZ"]
 
     for i, payload in enumerate(payloads):
@@ -98,7 +108,7 @@ def test_repair_payload_matches_xor_result():
 
 
 def test_different_length_payload_can_recover_one_missing_payload():
-    manager = FECGroupManager(123)
+    manager = FECGroupManager(123, loss_rate=0.05)
     payloads = [b"short", b"packet-77", b"longest-payload-in-group", b"zz"]
     packets = [make_data(Priority.R2_PROTECTED, i + 1, payload) for i, payload in enumerate(payloads)]
 
@@ -133,7 +143,7 @@ def test_two_missing_payloads_can_recover_with_two_r2_repair_packets():
 
 
 def test_recovery_rejects_repair_payload_with_wrong_length_metadata_count():
-    manager = FECGroupManager(123)
+    manager = FECGroupManager(123, loss_rate=0.05)
     payloads = [b"one", b"two", b"three", b"four"]
     packets = [make_data(Priority.R2_PROTECTED, i + 1, payload) for i, payload in enumerate(payloads)]
 
@@ -147,7 +157,7 @@ def test_recovery_rejects_repair_payload_with_wrong_length_metadata_count():
 
 
 def test_fec_payload_is_not_all_zero_for_irregular_payloads():
-    manager = FECGroupManager(123)
+    manager = FECGroupManager(123, loss_rate=0.05)
     payloads = [b"net-test-ABC", b"packet-77", b"arqp-random-999", b"loss-check-ZZ"]
 
     for i, payload in enumerate(payloads):
@@ -160,7 +170,7 @@ def test_fec_payload_is_not_all_zero_for_irregular_payloads():
 
 
 def test_r2_seq_1_3_5_7_share_same_priority_fec_group():
-    manager = FECGroupManager(123, loss_rate=0.0)
+    manager = FECGroupManager(123, loss_rate=0.05)
     seqs = [1, 3, 5, 7]
 
     keys = [
@@ -195,7 +205,7 @@ def test_r1_loss_rate_zero_does_not_create_fec_group():
 
 
 def test_fec_add_debug_log(capsys):
-    manager = FECGroupManager(123, debug=True)
+    manager = FECGroupManager(123, loss_rate=0.05, debug=True)
 
     manager.add_packet(make_data(Priority.R2_PROTECTED, 1, b"r2"))
 

@@ -36,15 +36,16 @@ def test_loss_experiment_drop_rate_creates_detected_data_loss():
 def test_loss_experiment_reports_data_and_control_counters():
     run_trial = load_run_trial()
     row = run_trial(0.0, SecurityMode.HMAC, seed=0)
+    control_row = run_trial(0.05, SecurityMode.HMAC, seed=0)
 
     assert row["sent_data_packets"] > 0
-    assert row["sent_control_packets"] > 0
+    assert control_row["sent_control_packets"] > 0
     assert row["wire_received_packets"] >= row["received_packets"]
     assert row["wire_received_data_packets"] >= row["received_data_packets"]
     assert row["wire_received_control_packets"] >= row["received_control_packets"]
     assert row["dropped_packets"] >= 0
     assert row["received_data_packets"] == row["expected_data_packets"]
-    assert row["received_control_packets"] > 0
+    assert control_row["received_control_packets"] > 0
     assert row["average_delivery_latency_ms"] > 0
     assert row["p95_delivery_latency_ms"] >= row["average_delivery_latency_ms"]
     assert row["deadline_success_count"] == row["expected_data_packets"]

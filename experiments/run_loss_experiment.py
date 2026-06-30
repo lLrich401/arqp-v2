@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import argparse
 import sys
+from collections import deque
+from concurrent.futures import ProcessPoolExecutor
+from dataclasses import dataclass
 from pathlib import Path
 
 from cryptography.exceptions import InvalidTag
@@ -23,6 +26,7 @@ from common import (
     deadline_metrics,
     is_critical_priority,
     recovery_success_rate,
+    resolve_parallel_jobs,
     write_csv,
 )
 
@@ -34,7 +38,7 @@ from arqp.transport.base import Address, Transport
 
 class MemoryTransport(Transport):
     def __init__(self) -> None:
-        self.incoming: list[tuple[bytes, Address]] = []
+        self.incoming: deque[tuple[bytes, Address]] = deque()
         self.sent: list[tuple[bytes, Address]] = []
 
     def send(self, data: bytes, addr: Address) -> None:
@@ -43,7 +47,7 @@ class MemoryTransport(Transport):
     def recv(self, max_size: int = MAX_PACKET_SIZE) -> tuple[bytes, Address]:
         if not self.incoming:
             raise TimeoutError()
-        return self.incoming.pop(0)
+        return self.incoming.popleft()
 
     def close(self) -> None:
         return
@@ -83,16 +87,19 @@ def drain_server_application(
     delivery_latency_ms_by_seq: dict[int, float],
 ) -> None:
     while True:
-        item = server.recv_once()
-        if item is None:
+        items = server.recv_many()
+        if not items:
             break
-        packet, addr = item
-        delivered_to_server.append(packet)
-        if packet.packet_type == PacketType.DATA:
-            delivery_latency_ms_by_seq.setdefault(packet.seq, app_time_ms - send_time_ms_by_seq.get(packet.seq, 0.0))
-        if packet.packet_type == PacketType.DATA and packet.payload:
-            server.peer = addr
-            server.send_data(b"server-echo:" + packet.payload, packet.priority)
+        for packet, addr in items:
+            delivered_to_server.append(packet)
+            if packet.packet_type == PacketType.DATA:
+                delivery_latency_ms_by_seq.setdefault(
+                    packet.seq,
+                    app_time_ms - send_time_ms_by_seq.get(packet.seq, 0.0),
+                )
+            if packet.packet_type == PacketType.DATA and packet.payload:
+                server.peer = addr
+                server.send_data(b"server-echo:" + packet.payload, packet.priority)
 
 
 def force_pending_nacks_due(conn: ARQPConnection) -> None:
@@ -115,8 +122,8 @@ def deliver_server_nacks_to_client(
             continue
         client_transport.incoming.append((raw, ("server", 9000)))
 
-    while client.recv_once() is not None:
-        pass
+    while client.recv_many():
+        continue
     return next_index
 
 
@@ -144,6 +151,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--burst-length", type=int, default=3)
     parser.add_argument("--deadline-ms", type=float, default=DEFAULT_DEADLINE_MS)
     parser.add_argument("--output", default="results/arqp_loss_experiment.csv")
+    parser.add_argument("--jobs", type=int, default=0, help="parallel drop-rate jobs; 0 uses CPU/work auto")
     parser.add_argument("--verbose", action="store_true")
     return parser.parse_args()
 
@@ -213,7 +221,7 @@ def run_trial(
     server_sent_cursor = 0
     for recovery_round in range(3):
         force_pending_nacks_due(server)
-        server.recv_once()
+        server.recv_many()
         server_sent_cursor = deliver_server_nacks_to_client(
             client,
             server,
@@ -398,6 +406,42 @@ FIELDS = [
 ]
 
 
+@dataclass(frozen=True, slots=True)
+class DropRateJob:
+    drop_rate: float
+    trials: int
+    security: str
+    verbose: bool
+    payloads: list[bytes] | None
+    priority_names: list[str] | None
+    loss_model: str
+    burst_length: int
+    deadline_ms: float
+
+
+def run_drop_rate_job(job: DropRateJob) -> dict[str, float]:
+    totals: dict[str, float] = {}
+    security_mode = SecurityMode.parse(job.security)
+    for trial in range(job.trials):
+        result = run_trial(
+            job.drop_rate,
+            security_mode,
+            seed=trial,
+            verbose=job.verbose,
+            payloads=job.payloads,
+            priority_names=job.priority_names,
+            loss_model=job.loss_model,
+            burst_length=job.burst_length,
+            deadline_ms=job.deadline_ms,
+        )
+        for key, value in result.items():
+            totals[key] = totals.get(key, 0.0) + value
+    row = {"drop_rate": job.drop_rate}
+    for key, value in totals.items():
+        row[key] = value / job.trials
+    return row
+
+
 def run_experiment(
     drop_rates: list[float],
     trials: int,
@@ -409,28 +453,31 @@ def run_experiment(
     loss_model: str = LOSS_MODEL_RANDOM,
     burst_length: int = 3,
     deadline_ms: float = DEFAULT_DEADLINE_MS,
+    jobs: int = 1,
 ) -> list[dict[str, float]]:
-    rows = []
-    for drop_rate in drop_rates:
-        totals: dict[str, float] = {}
-        for trial in range(trials):
-            result = run_trial(
-                drop_rate,
-                security_mode,
-                seed=trial,
-                verbose=verbose,
-                payloads=payloads,
-                priority_names=priority_names,
-                loss_model=loss_model,
-                burst_length=burst_length,
-                deadline_ms=deadline_ms,
-            )
-            for key, value in result.items():
-                totals[key] = totals.get(key, 0.0) + value
-        row = {"drop_rate": drop_rate}
-        for key, value in totals.items():
-            row[key] = value / trials
-        rows.append(row)
+    work = [
+        DropRateJob(
+            drop_rate=drop_rate,
+            trials=trials,
+            security=security_mode.value,
+            verbose=verbose,
+            payloads=payloads,
+            priority_names=priority_names,
+            loss_model=loss_model,
+            burst_length=burst_length,
+            deadline_ms=deadline_ms,
+        )
+        for drop_rate in drop_rates
+    ]
+    parallel_jobs = resolve_parallel_jobs(jobs, len(work))
+    if parallel_jobs == 1:
+        rows = [run_drop_rate_job(job) for job in work]
+    else:
+        try:
+            with ProcessPoolExecutor(max_workers=parallel_jobs) as executor:
+                rows = list(executor.map(run_drop_rate_job, work))
+        except OSError:
+            rows = [run_drop_rate_job(job) for job in work]
     write_csv(output, FIELDS, rows)
     return rows
 
@@ -461,6 +508,7 @@ def main() -> None:
         loss_model=args.loss_model,
         burst_length=args.burst_length,
         deadline_ms=args.deadline_ms,
+        jobs=args.jobs,
     )
     print_rows(rows, args.output)
 

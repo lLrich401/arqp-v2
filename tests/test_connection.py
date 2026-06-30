@@ -1176,7 +1176,7 @@ def test_server_side_same_fec_group_id_different_priority_is_split():
     assert_same_group_id_different_priority_stays_split(conn)
 
 
-def test_mixed_priority_r2_seq_1_3_5_7_emit_fec_and_r1_loss_zero_does_not():
+def test_mixed_priority_r2_seq_1_3_5_7_skip_fec_when_loss_zero():
     transport = MemoryTransport()
     conn = ARQPConnection(
         transport,
@@ -1186,6 +1186,43 @@ def test_mixed_priority_r2_seq_1_3_5_7_emit_fec_and_r1_loss_zero_does_not():
         tx_direction_id=CLIENT_TO_SERVER,
         rx_direction_id=SERVER_TO_CLIENT,
     )
+    sends = [
+        (Priority.R2_PROTECTED, b"r2-1"),
+        (Priority.R1_FRESH, b"r1-2"),
+        (Priority.R2_PROTECTED, b"r2-3"),
+        (Priority.R1_FRESH, b"r1-4"),
+        (Priority.R2_PROTECTED, b"r2-5"),
+        (Priority.R1_FRESH, b"r1-6"),
+        (Priority.R2_PROTECTED, b"r2-7"),
+    ]
+
+    for priority, payload in sends:
+        conn.send_data(payload, priority)
+
+    sent_packets = [decode_packet(raw, DEFAULT_SECRET_KEY, conn.security_mode, conn.tx_direction_id) for raw, _ in transport.sent]
+    data_packets = [packet for packet in sent_packets if packet.packet_type == PacketType.DATA]
+    fec_packets = [packet for packet in sent_packets if packet.packet_type == PacketType.FEC]
+    r2_packets = [packet for packet in data_packets if packet.priority == Priority.R2_PROTECTED]
+    r1_packets = [packet for packet in data_packets if packet.priority == Priority.R1_FRESH]
+
+    assert [packet.seq for packet in r2_packets] == [1, 3, 5, 7]
+    assert [packet.fec_group_id for packet in r2_packets] == [0, 0, 0, 0]
+    assert [packet.fec_group_id for packet in r1_packets] == [0, 0, 0]
+    assert fec_packets == []
+    assert conn.metrics.metrics.fec_packets == 0
+
+
+def test_mixed_priority_r2_seq_1_3_5_7_emit_fec_when_loss_is_observed():
+    transport = MemoryTransport()
+    conn = ARQPConnection(
+        transport,
+        peer=("127.0.0.1", 9000),
+        connection_id=123,
+        security_mode=SecurityMode.HMAC,
+        tx_direction_id=CLIENT_TO_SERVER,
+        rx_direction_id=SERVER_TO_CLIENT,
+    )
+    conn.metrics.metrics.loss_rate = 0.03
     sends = [
         (Priority.R2_PROTECTED, b"r2-1"),
         (Priority.R1_FRESH, b"r1-2"),

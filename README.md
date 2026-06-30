@@ -122,6 +122,7 @@ ARQP-v2 does not claim to be better than TCP in all cases. It focuses on realtim
 * UDP baseline experiment
 * TCP baseline experiment
 * Local packet and connection loopback benchmarks
+* Parallel drop-rate experiment execution with `--jobs`
 * CSV result generation
 * PNG graph generation
 * Pytest test suite
@@ -246,6 +247,8 @@ Run ARQP-v2, UDP baseline, and TCP baseline experiments:
 python experiments/run_all_experiments.py --security aead --trials 300 --deadline-ms 100 --drop-rates 0.0 0.05 0.1 0.2 0.3 0.4 0.5 0.6 0.7 0.8 --results-dir results
 ```
 
+Add `--jobs N` to cap parallel drop-rate workers. The default `--jobs 0` uses an automatic CPU/work-item limit.
+
 Run the same experiment with a burst loss model:
 
 ```powershell
@@ -311,16 +314,16 @@ python experiments/run_all_experiments.py --security aead --trials 300 --deadlin
 <!-- arqp-results:start -->
 | drop_rate | ARQP-v2 final loss | UDP final loss | ARQP-v2 critical delivery | UDP critical delivery | ARQP-v2 overhead ratio |
 | --------: | -----------------: | -------------: | ------------------------: | --------------------: | ---------------------: |
-| 0.00 | 0.0000 | 0.0000 | 1.0000 | 1.0000 | 0.7645 |
-| 0.05 | 0.0071 | 0.0521 | 1.0000 | 0.9358 | 0.7842 |
-| 0.10 | 0.0167 | 0.0996 | 1.0000 | 0.8900 | 0.7896 |
-| 0.20 | 0.0512 | 0.1929 | 1.0000 | 0.8025 | 0.8117 |
-| 0.30 | 0.0904 | 0.2942 | 1.0000 | 0.7125 | 0.8214 |
-| 0.40 | 0.1488 | 0.3917 | 0.9950 | 0.6175 | 0.8299 |
-| 0.50 | 0.2167 | 0.4950 | 0.9692 | 0.5092 | 0.8373 |
-| 0.60 | 0.3104 | 0.6017 | 0.9033 | 0.3958 | 0.8423 |
-| 0.70 | 0.4417 | 0.7008 | 0.7742 | 0.3025 | 0.8455 |
-| 0.80 | 0.6150 | 0.8058 | 0.5625 | 0.1992 | 0.8481 |
+| 0.00 | 0.0000 | 0.0000 | 1.0000 | 1.0000 | 0.7235 |
+| 0.05 | 0.0071 | 0.0521 | 1.0000 | 0.9358 | 0.7759 |
+| 0.10 | 0.0167 | 0.0996 | 1.0000 | 0.8900 | 0.7867 |
+| 0.20 | 0.0512 | 0.1929 | 1.0000 | 0.8025 | 0.8139 |
+| 0.30 | 0.0904 | 0.2942 | 1.0000 | 0.7125 | 0.8263 |
+| 0.40 | 0.1487 | 0.3917 | 0.9950 | 0.6175 | 0.8347 |
+| 0.50 | 0.2167 | 0.4950 | 0.9692 | 0.5092 | 0.8410 |
+| 0.60 | 0.3104 | 0.6017 | 0.9033 | 0.3958 | 0.8448 |
+| 0.70 | 0.4417 | 0.7008 | 0.7742 | 0.3025 | 0.8470 |
+| 0.80 | 0.6150 | 0.8058 | 0.5625 | 0.1992 | 0.8488 |
 <!-- arqp-results:end -->
 
 In the simulated lossy environment, ARQP-v2 reduces final packet loss compared with the UDP baseline across the tested non-zero drop rates.
@@ -384,7 +387,7 @@ The expected research result is not zero overhead.
 
 ARQP-v2 spends additional bandwidth to improve important packet delivery. The experiment checks whether that cost reduces final loss compared with plain UDP.
 
-FEC repair packets include per-shard sequence metadata, so a trailing missing R2 shard can be inferred even when no later DATA packet creates a normal sequence gap. R2 uses adaptive weighted parity repairs: low estimated loss emits fewer repairs, while higher estimated loss emits two repairs and can recover up to two missing shards per group when both repairs arrive. Longer consecutive loss ranges can still exceed FEC capacity, so performance evaluation should use `true_final_loss_rate` together with `critical_delivery_rate`.
+FEC repair packets include per-shard sequence metadata, so a trailing missing R2 shard can be inferred even when no later DATA packet creates a normal sequence gap. R2 uses adaptive weighted parity repairs: zero or very low estimated loss can skip repair shards to reduce overhead, while higher estimated loss emits repairs and can recover up to two missing shards per group when both repairs arrive. Longer consecutive loss ranges can still exceed FEC capacity, so performance evaluation should use `true_final_loss_rate` together with `critical_delivery_rate`.
 
 Summary:
 
@@ -412,7 +415,7 @@ See `docs/limitations.md`.
 
 Short version:
 
-* Default R2 FEC can recover up to two lost DATA shards per group when both repair packets arrive.
+* R2 FEC can recover up to two lost DATA shards per group when enabled and both repair packets arrive.
 * Multiple losses beyond available repair count are not fully recoverable by the current FEC scheme.
 * High drop-rate environments reduce recovery effectiveness.
 * Experiments use local packet loss simulation.
@@ -452,7 +455,7 @@ pytest
 Expected result:
 
 ```text
-103 passed
+105 passed
 ```
 
 ---
@@ -468,6 +471,7 @@ Before publishing or submitting the project, verify:
 * `python experiments/arqp_benchmark.py --mode all --count 1000 --json` runs
 * benchmark smoke tests cover packet encode/decode and in-memory loopback paths
 * `python experiments/run_all_experiments.py --security aead --trials 300 --deadline-ms 100 --drop-rates 0.0 0.05 0.1 0.2 0.3 0.4 0.5 0.6 0.7 0.8 --results-dir results` runs
+* `python experiments/run_all_experiments.py --security aead --trials 300 --deadline-ms 100 --drop-rates 0.0 0.05 0.1 0.2 0.3 0.4 0.5 0.6 0.7 0.8 --results-dir results --jobs 4` runs
 * `python experiments/plot_results.py --results-dir results` runs
 * example client/server smoke test passes
 * UDP baseline comparison is available

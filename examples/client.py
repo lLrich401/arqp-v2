@@ -55,6 +55,8 @@ def main() -> None:
         security_mode=conn.security_mode,
         direction_id=CLIENT_TO_SERVER,
     )
+    if args.drop_rate > 0.0 or args.drop_data_seq or args.drop_fec:
+        conn.metrics.metrics.loss_rate = max(args.drop_rate, 0.05)
     print(f"security={conn.security_mode.name}")
     hello_seq = conn.send_hello()
     print(f"sent hello seq={hello_seq}")
@@ -77,9 +79,8 @@ def main() -> None:
         time.sleep(0.005)
 
     for _ in range(40):
-        item = conn.recv_once()
-        if item is not None:
-            packet, _ = item
+        items = conn.recv_many()
+        for packet, _ in items:
             payload = conn._decode_ack_payload(packet.payload) if packet.packet_type.name == "ACK" else packet.payload
             print(f"received type={packet.packet_type.name} seq={packet.seq} payload={payload!r}")
             conn.flush_debug_logs()

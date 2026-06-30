@@ -8,10 +8,14 @@
 - Reduced packet HMAC overhead by signing header and payload chunks without concatenating them first.
 - Reused `struct.Struct` instances for packet headers and control payloads.
 - Reused `struct.Struct` instances for FEC repair metadata and cached GF(256) multiplication tables.
+- Cached FEC coefficient rows used by weighted repair generation and multi-shard recovery.
 - Reused the UDP receive buffer through `recvfrom_into`.
 - Added `recv_many()` for batched receive processing with one pending-NACK flush and cleanup pass per batch.
+- Updated example client/server and local experiments to use batched receive paths.
 - Switched the application receive queue to `deque` for constant-time delivery.
 - Made FEC adaptation consume raw/final loss and jitter-aware per-priority effective loss estimates.
+- Tuned R2 FEC overhead so zero or very low estimated loss can skip repair shards.
+- Added `--jobs` to experiment runners for parallel drop-rate execution.
 - Coalesced due NACKs into range payloads and added jitter-aware exponential NACK backoff.
 - Skipped retransmission of cached DATA packets that can no longer meet their realtime deadline.
 - Added deadline success/miss metrics to ARQP, UDP, TCP-like experiments, and summary CSV output.

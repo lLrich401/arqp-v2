@@ -45,27 +45,27 @@ def main() -> None:
 
     try:
         while True:
-            item = conn.recv_once()
-            if item is None:
+            items = conn.recv_many()
+            if not items:
                 conn.flush_debug_logs()
                 continue
-            packet, addr = item
-            recovered = packet.seq in conn.recovered_data_seqs
-            if recovered:
-                print(
-                    f"received-recovered type={packet.packet_type.name} seq={packet.seq} "
-                    f"priority={packet.priority.name} payload={packet.payload!r}"
-                )
-            else:
-                print(f"received type={packet.packet_type.name} seq={packet.seq} priority={packet.priority.name}")
-            conn.flush_debug_logs()
-            if packet.packet_type == PacketType.DATA and packet.payload:
-                print(f"from={addr} seq={packet.seq} priority={packet.priority.name} payload={packet.payload!r}")
-                conn.peer = addr
-                conn.send_data(b"server-echo:" + packet.payload, packet.priority)
+            for packet, addr in items:
+                recovered = packet.seq in conn.recovered_data_seqs
                 if recovered:
-                    print(f"sent echo for recovered seq={packet.seq}")
+                    print(
+                        f"received-recovered type={packet.packet_type.name} seq={packet.seq} "
+                        f"priority={packet.priority.name} payload={packet.payload!r}"
+                    )
+                else:
+                    print(f"received type={packet.packet_type.name} seq={packet.seq} priority={packet.priority.name}")
                 conn.flush_debug_logs()
+                if packet.packet_type == PacketType.DATA and packet.payload:
+                    print(f"from={addr} seq={packet.seq} priority={packet.priority.name} payload={packet.payload!r}")
+                    conn.peer = addr
+                    conn.send_data(b"server-echo:" + packet.payload, packet.priority)
+                    if recovered:
+                        print(f"sent echo for recovered seq={packet.seq}")
+                    conn.flush_debug_logs()
     except KeyboardInterrupt:
         print("server closed")
     finally:

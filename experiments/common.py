@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import csv
+import os
 import random
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -115,6 +116,14 @@ def deadline_metrics(
 
 def recovery_success_rate(success_count: float, attempt_count: float) -> float:
     return success_count / attempt_count if attempt_count > 0 else 0.0
+
+
+def resolve_parallel_jobs(requested_jobs: int, work_items: int) -> int:
+    if work_items <= 1:
+        return 1
+    if requested_jobs > 0:
+        return max(1, min(requested_jobs, work_items))
+    return max(1, min(os.cpu_count() or 1, work_items))
 
 
 @dataclass(slots=True)

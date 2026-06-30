@@ -30,7 +30,7 @@ HMAC mode appends a 16-byte truncated HMAC tag after the header. AEAD mode encry
 | Priority | Name | Intended Use | Recovery |
 | --- | --- | --- | --- |
 | `R3_CRITICAL` | Critical reliable | critical commands/control | ACK-oriented |
-| `R2_PROTECTED` | Protected realtime | important state | FEC plus delayed NACK |
+| `R2_PROTECTED` | Protected realtime | important state | adaptive FEC plus delayed NACK |
 | `R1_FRESH` | Fresh realtime | latest state | no default recovery, adaptive FEC under loss |
 | `R0_DISPOSABLE` | Disposable | low-value updates | no recovery |
 
@@ -38,7 +38,7 @@ HMAC mode appends a 16-byte truncated HMAC tag after the header. AEAD mode encry
 
 - FEC groups are keyed by `(priority, fec_group_id)`.
 - Different priorities are never mixed in the same group.
-- `R2_PROTECTED` uses four data shards with adaptive one or two repair shards.
+- `R2_PROTECTED` uses four data shards and adaptive repair shards once estimated loss crosses the R2 threshold.
 - `R1_FRESH` can enable FEC only when observed loss crosses the configured threshold.
 - Repair payloads include original payload lengths and DATA sequence numbers.
 - The first repair is XOR-compatible; additional repairs use GF(256) coefficients.

@@ -62,6 +62,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--burst-length", type=int, default=3)
     parser.add_argument("--deadline-ms", type=float, default=DEFAULT_DEADLINE_MS)
     parser.add_argument("--results-dir", default="results")
+    parser.add_argument("--jobs", type=int, default=0, help="parallel drop-rate jobs per experiment; 0 uses CPU/work auto")
     return parser.parse_args()
 
 
@@ -131,6 +132,7 @@ def main() -> None:
         loss_model=args.loss_model,
         burst_length=args.burst_length,
         deadline_ms=args.deadline_ms,
+        jobs=args.jobs,
     )
     udp_rows = run_udp_experiment(
         args.drop_rates,
@@ -139,12 +141,14 @@ def main() -> None:
         loss_model=args.loss_model,
         burst_length=args.burst_length,
         deadline_ms=args.deadline_ms,
+        jobs=args.jobs,
     )
     tcp_rows = run_tcp_experiment(
         args.drop_rates,
         args.trials,
         results_dir / "tcp_results.csv",
         deadline_ms=args.deadline_ms,
+        jobs=args.jobs,
     )
     summary_rows = build_summary(args.drop_rates, arqp_rows, udp_rows, tcp_rows)
     write_csv(results_dir / "summary.csv", SUMMARY_FIELDS, summary_rows)

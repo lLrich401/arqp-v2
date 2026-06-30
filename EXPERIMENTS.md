@@ -9,6 +9,14 @@ python experiments/run_all_experiments.py --security aead --trials 300 --deadlin
 python experiments/plot_results.py --results-dir results
 ```
 
+Experiment runners support drop-rate parallelism:
+
+```powershell
+python experiments/run_all_experiments.py --security aead --trials 300 --deadline-ms 100 --drop-rates 0.0 0.05 0.1 0.2 0.3 0.4 0.5 0.6 0.7 0.8 --results-dir results --jobs 4
+```
+
+Use `--jobs 0` for automatic CPU/work-item sizing, or `--jobs 1` for fully sequential execution.
+
 Local microbenchmarks are available for packet encode/decode and in-memory
 connection loopback overhead:
 
@@ -49,6 +57,10 @@ Outputs:
 - `recovered_critical_packets`: recovered `R2_PROTECTED` or `R3_CRITICAL` packets.
 - `recovered_normal_packets`: recovered non-critical packets.
 - `overhead_ratio`: protocol overhead bytes divided by total bytes.
+
+R2 FEC uses adaptive overhead tuning. At zero or very low estimated loss it can
+skip repair shards, and once the estimated loss crosses the R2 threshold it
+emits weighted repair shards for protected packets.
 
 ## Why Deadline Miss Rate Matters
 

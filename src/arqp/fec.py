@@ -23,6 +23,7 @@ GF_ORDER = GF_SIZE - 1
 GF_EXP = [0] * (GF_ORDER * 2)
 GF_LOG = [0] * GF_SIZE
 _GF_MUL_TABLES: dict[int, list[int]] = {}
+_FEC_COEFFICIENT_ROWS: dict[tuple[int, tuple[int, ...]], tuple[int, ...]] = {}
 
 x = 1
 for i in range(GF_ORDER):
@@ -96,6 +97,19 @@ def fec_coefficient(repair_index: int, data_index: int) -> int:
     return gf_pow(alpha, data_index)
 
 
+def fec_coefficient_row(repair_index: int, data_indexes: tuple[int, ...]) -> tuple[int, ...]:
+    key = (repair_index, data_indexes)
+    row = _FEC_COEFFICIENT_ROWS.get(key)
+    if row is None:
+        row = tuple(fec_coefficient(repair_index, data_index) for data_index in data_indexes)
+        _FEC_COEFFICIENT_ROWS[key] = row
+    return row
+
+
+def fec_coefficients(repair_index: int, data_count: int) -> tuple[int, ...]:
+    return fec_coefficient_row(repair_index, tuple(range(data_count)))
+
+
 def scale_bytes(chunk: bytes, coefficient: int, size: int) -> bytes:
     out = bytearray(size)
     table = gf_mul_table(coefficient)
@@ -115,8 +129,7 @@ def build_weighted_repair(chunks: list[bytes], repair_index: int = 0) -> bytes:
         return b""
     max_len = max(len(chunk) for chunk in chunks)
     out = bytearray(max_len)
-    for data_index, chunk in enumerate(chunks):
-        coefficient = fec_coefficient(repair_index, data_index)
+    for coefficient, chunk in zip(fec_coefficients(repair_index, len(chunks)), chunks, strict=True):
         table = gf_mul_table(coefficient)
         for i, value in enumerate(chunk):
             out[i] ^= table[value]

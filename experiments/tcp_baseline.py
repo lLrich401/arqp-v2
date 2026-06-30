@@ -4,6 +4,8 @@ import argparse
 import random
 import statistics
 import sys
+from concurrent.futures import ProcessPoolExecutor
+from dataclasses import dataclass
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -17,6 +19,7 @@ from common import (
     TCP_IP_HEADER_BYTES,
     deadline_metrics,
     is_critical_priority,
+    resolve_parallel_jobs,
     write_csv,
 )
 
@@ -42,6 +45,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--drop-rates", type=float, nargs="+", default=DEFAULT_DROP_RATES)
     parser.add_argument("--deadline-ms", type=float, default=DEFAULT_DEADLINE_MS)
     parser.add_argument("--output", default="results/tcp_results.csv")
+    parser.add_argument("--jobs", type=int, default=0, help="parallel drop-rate jobs; 0 uses CPU/work auto")
     return parser.parse_args()
 
 
@@ -98,6 +102,33 @@ def run_trial(
     return result
 
 
+@dataclass(frozen=True, slots=True)
+class DropRateJob:
+    drop_rate: float
+    trials: int
+    payloads: list[bytes] | None
+    priority_names: list[str] | None
+    deadline_ms: float
+
+
+def run_drop_rate_job(job: DropRateJob) -> dict[str, float]:
+    totals: dict[str, float] = {}
+    for trial in range(job.trials):
+        result = run_trial(
+            job.drop_rate,
+            seed=trial,
+            payloads=job.payloads,
+            priority_names=job.priority_names,
+            deadline_ms=job.deadline_ms,
+        )
+        for key, value in result.items():
+            totals[key] = totals.get(key, 0.0) + value
+    row = {"drop_rate": job.drop_rate}
+    for key, value in totals.items():
+        row[key] = value / job.trials
+    return row
+
+
 def run_experiment(
     drop_rates: list[float],
     trials: int,
@@ -105,24 +136,27 @@ def run_experiment(
     payloads: list[bytes] | None = None,
     priority_names: list[str] | None = None,
     deadline_ms: float = DEFAULT_DEADLINE_MS,
+    jobs: int = 1,
 ) -> list[dict[str, float]]:
-    rows: list[dict[str, float]] = []
-    for drop_rate in drop_rates:
-        totals: dict[str, float] = {}
-        for trial in range(trials):
-            result = run_trial(
-                drop_rate,
-                seed=trial,
-                payloads=payloads,
-                priority_names=priority_names,
-                deadline_ms=deadline_ms,
-            )
-            for key, value in result.items():
-                totals[key] = totals.get(key, 0.0) + value
-        row = {"drop_rate": drop_rate}
-        for key, value in totals.items():
-            row[key] = value / trials
-        rows.append(row)
+    work = [
+        DropRateJob(
+            drop_rate=drop_rate,
+            trials=trials,
+            payloads=payloads,
+            priority_names=priority_names,
+            deadline_ms=deadline_ms,
+        )
+        for drop_rate in drop_rates
+    ]
+    parallel_jobs = resolve_parallel_jobs(jobs, len(work))
+    if parallel_jobs == 1:
+        rows = [run_drop_rate_job(job) for job in work]
+    else:
+        try:
+            with ProcessPoolExecutor(max_workers=parallel_jobs) as executor:
+                rows = list(executor.map(run_drop_rate_job, work))
+        except OSError:
+            rows = [run_drop_rate_job(job) for job in work]
     write_csv(output, FIELDS, rows)
     return rows
 
@@ -140,7 +174,7 @@ def print_rows(rows: list[dict[str, float]], output: str | Path) -> None:
 
 def main() -> None:
     args = parse_args()
-    rows = run_experiment(args.drop_rates, args.trials, args.output, deadline_ms=args.deadline_ms)
+    rows = run_experiment(args.drop_rates, args.trials, args.output, deadline_ms=args.deadline_ms, jobs=args.jobs)
     print_rows(rows, args.output)
 
 

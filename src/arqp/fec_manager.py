@@ -9,7 +9,7 @@ from .fec import (
     FECGroupKey,
     decode_repair_payload_metadata,
     encode_repair_payload,
-    fec_coefficient,
+    fec_coefficient_row,
     gf_mul_table,
     recover_one_missing,
     solve_recovery_matrix,
@@ -17,6 +17,7 @@ from .fec import (
 from .packet import Packet, now_ms_epoch
 from .types import NetworkMetrics
 
+R2_FEC_LOSS_THRESHOLD = 0.02
 R1_FEC_LOSS_THRESHOLD = 0.05
 FEC_SAFETY_FACTOR = 1.5
 MAX_FEC_OVERHEAD = 0.25
@@ -37,7 +38,13 @@ class FECPolicy:
 
 FEC_POLICIES: dict[Priority, FECPolicy] = {
     Priority.R3_CRITICAL: FECPolicy(False, 4),
-    Priority.R2_PROTECTED: FECPolicy(True, 4, min_repair_count=1, max_overhead=0.50),
+    Priority.R2_PROTECTED: FECPolicy(
+        True,
+        4,
+        loss_threshold=R2_FEC_LOSS_THRESHOLD,
+        min_repair_count=0,
+        max_overhead=0.50,
+    ),
     Priority.R1_FRESH: FECPolicy(True, 3, loss_threshold=R1_FEC_LOSS_THRESHOLD),
     Priority.R0_DISPOSABLE: FECPolicy(False, 0),
 }
@@ -218,15 +225,19 @@ class FECGroupManager:
                     return None
 
             rhs = bytearray(repair)
-            for packet in known_by_index.values():
-                coefficient = fec_coefficient(repair_index, packet.fec_index)
+            known_packets = list(known_by_index.values())
+            known_coefficients = fec_coefficient_row(
+                repair_index,
+                tuple(packet.fec_index for packet in known_packets),
+            )
+            for packet, coefficient in zip(known_packets, known_coefficients, strict=True):
                 table = gf_mul_table(coefficient)
                 if len(packet.payload) > len(rhs):
                     rhs.extend(b"\x00" * (len(packet.payload) - len(rhs)))
                 for offset, value in enumerate(packet.payload):
                     rhs[offset] ^= table[value]
 
-            rows.append([fec_coefficient(repair_index, missing_index) for missing_index in missing_indexes])
+            rows.append(list(fec_coefficient_row(repair_index, tuple(missing_indexes))))
             rhs_chunks.append(bytes(rhs))
 
         recovered_chunks = solve_recovery_matrix(rows, rhs_chunks, len(missing_indexes))
