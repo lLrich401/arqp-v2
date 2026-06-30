@@ -15,7 +15,7 @@ AEAD:
 
 ## Header
 
-The current wire header is 29 bytes.
+The current wire header is 37 bytes.
 
 ```text
 magic           2 bytes
@@ -25,6 +25,7 @@ priority        1 byte
 flags           1 byte
 connection_id   8 bytes
 seq             4 bytes
+sent_at_ms      8 bytes
 deadline_ms     2 bytes
 fec_group_id    4 bytes
 fec_index       1 byte
@@ -33,7 +34,20 @@ fec_m           1 byte
 payload_len     2 bytes
 ```
 
-Fields such as `tick`, `epoch`, `flow_id`, and `sent_at_ms` remain available inside the Python `Packet` object where useful, but they are not serialized in the compact research wire format.
+Fields such as `tick`, `epoch`, and `flow_id` remain available inside the Python `Packet` object where useful, but they are not serialized in the compact research wire format. `sent_at_ms` is serialized so the receiver can enforce packet deadlines after network transit.
+
+## HELLO Payload
+
+HELLO packets use the normal ARQP header with `PacketType.HELLO` and a compact payload:
+
+```text
+magic           2 bytes  ("H1")
+version         1 byte
+security_mode   1 byte   (0=none, 1=hmac, 2=aead)
+direction_id    4 bytes
+```
+
+The receiver validates protocol version, negotiated security mode, and sender direction before marking the handshake complete.
 
 ## Security
 

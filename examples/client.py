@@ -10,7 +10,6 @@ from arqp.security import CLIENT_TO_SERVER, SERVER_TO_CLIENT
 from arqp.transport.lossy import LossyTransport
 from arqp.transport.udp import UDPTransport
 
-
 PAYLOADS = [
     b"net-test-ABC",
     b"packet-77",
@@ -57,6 +56,8 @@ def main() -> None:
         direction_id=CLIENT_TO_SERVER,
     )
     print(f"security={conn.security_mode.name}")
+    hello_seq = conn.send_hello()
+    print(f"sent hello seq={hello_seq}")
 
     priorities = [
         Priority.R2_PROTECTED,

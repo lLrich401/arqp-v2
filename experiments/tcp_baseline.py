@@ -10,7 +10,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from common import DEFAULT_DROP_RATES, PAYLOADS, TCP_IP_HEADER_BYTES, write_csv
 
-
 FIELDS = [
     "drop_rate",
     "average_latency_ms",

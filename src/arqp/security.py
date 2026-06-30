@@ -5,11 +5,7 @@ import os
 import sys
 from enum import Enum
 
-try:
-    from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
-except ImportError:  # pragma: no cover - exercised only when optional dependency is missing
-    ChaCha20Poly1305 = None
-
+from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
 
 AEAD_TAG_SIZE = 16
 AEAD_NONCE_SIZE = 12
@@ -25,10 +21,10 @@ class SecurityMode(Enum):
     AEAD = "aead"
 
     @classmethod
-    def parse(cls, value: str | "SecurityMode") -> "SecurityMode":
+    def parse(cls, value: str | SecurityMode) -> SecurityMode:
         if isinstance(value, cls):
             return value
-        return cls(value.lower())
+        return cls(str(value).lower())
 
 
 def load_shared_key() -> bytes:
@@ -71,8 +67,6 @@ def encrypt_payload(
     direction_id: int,
     key: bytes | None = None,
 ) -> bytes:
-    if ChaCha20Poly1305 is None:
-        raise RuntimeError("cryptography is required for AEAD mode")
     cipher = ChaCha20Poly1305(normalize_aead_key(key))
     nonce = build_nonce(seq, connection_id, direction_id)
     return cipher.encrypt(nonce, payload, header_bytes)
@@ -86,8 +80,6 @@ def decrypt_payload(
     direction_id: int,
     key: bytes | None = None,
 ) -> bytes:
-    if ChaCha20Poly1305 is None:
-        raise RuntimeError("cryptography is required for AEAD mode")
     cipher = ChaCha20Poly1305(normalize_aead_key(key))
     nonce = build_nonce(seq, connection_id, direction_id)
     return cipher.decrypt(nonce, encrypted_payload, header_bytes)

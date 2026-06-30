@@ -5,7 +5,6 @@ import random
 from dataclasses import dataclass, field
 from pathlib import Path
 
-
 PAYLOADS = [
     b"net-test-ABC",
     b"packet-77",

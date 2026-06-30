@@ -39,6 +39,10 @@ def test_loss_experiment_reports_data_and_control_counters():
 
     assert row["sent_data_packets"] > 0
     assert row["sent_control_packets"] > 0
+    assert row["wire_received_packets"] >= row["received_packets"]
+    assert row["wire_received_data_packets"] >= row["received_data_packets"]
+    assert row["wire_received_control_packets"] >= row["received_control_packets"]
+    assert row["dropped_packets"] >= 0
     assert row["received_data_packets"] == row["expected_data_packets"]
     assert row["received_control_packets"] > 0
     assert row["average_delivery_latency_ms"] > 0
@@ -101,7 +105,7 @@ def test_burst_loss_model_is_deterministic_and_can_drop_runs():
     second_drops = [second.should_drop_data() for _ in range(30)]
 
     assert first_drops == second_drops
-    assert any(a and b for a, b in zip(first_drops, first_drops[1:]))
+    assert any(a and b for a, b in zip(first_drops, first_drops[1:], strict=False))
 
 
 def test_loss_experiment_supports_burst_model():

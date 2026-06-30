@@ -1,10 +1,9 @@
 from arqp import Packet, PacketType, Priority
 from arqp.fec import (
-    build_repair_for_packets,
     build_xor_repair,
     choose_fec_m,
-    encode_repair_payload,
     decode_repair_payload_metadata,
+    encode_repair_payload,
     recover_missing_payload,
     recover_one_missing,
 )

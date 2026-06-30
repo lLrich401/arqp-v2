@@ -14,7 +14,7 @@ ARQP-v2 combines packet priority classes, XOR-based FEC, delayed NACK fallback, 
 
 ## Project Status
 
-ARQP-v2 is currently released as a **v1.0-research prototype**.
+ARQP-v2 is currently released as a **v1.0.0rc1 research prototype**.
 
 Recommended GitHub repository description:
 
@@ -97,6 +97,7 @@ ARQP-v2 does not claim to be better than TCP in all cases. It focuses on realtim
 ## Core Features
 
 * UDP-based realtime transport prototype
+* HELLO preflight handshake with version, security-mode, and direction validation
 * Priority-based packet classes: `R3_CRITICAL`, `R2_PROTECTED`, `R1_FRESH`, `R0_DISPOSABLE`
 * `R2_PROTECTED` weighted parity FEC recovery
 * Priority-isolated FEC groups
@@ -107,9 +108,13 @@ ARQP-v2 does not claim to be better than TCP in all cases. It focuses on realtim
 * Pending NACK window: `max(20ms, smoothed_rtt_ms * 0.5)`
 * NACK cancellation after successful FEC recovery
 * Recovered DATA delivery into the application receive path
+* Deadline enforcement using serialized `sent_at_ms`
+* Replay-window duplicate DATA/control suppression
+* Separate wire, accepted, and dropped receive metrics
 * Binary ACK/NACK payload formats
 * HMAC authentication mode
 * ChaCha20-Poly1305 AEAD payload encryption mode
+* `SecurityMode.NONE` warning and loopback-only default restriction
 * Lossy transport wrapper for experiments
 * UDP baseline experiment
 * TCP baseline experiment
@@ -192,6 +197,7 @@ python examples/client.py --security hmac --port 19007 --drop-data-seq 3
 Expected recovery-related logs:
 
 ```text
+sent hello seq=2147483648
 recover-success priority=R2_PROTECTED missing_seq=3
 nack-cancel missing_seq=3 reason=fec_recovered
 received type=DATA payload=b'server-echo:arqp-random-999'
@@ -215,6 +221,8 @@ none
 hmac
 aead
 ```
+
+`none` is unauthenticated, warns at connection creation, and is restricted to loopback IP peers unless explicitly overridden in code.
 
 For AEAD, set a shared key:
 
@@ -295,11 +303,11 @@ python experiments/run_all_experiments.py --security hmac --trials 50 --drop-rat
 <!-- arqp-results:start -->
 | drop_rate | ARQP-v2 final loss | UDP final loss | ARQP-v2 critical delivery | UDP critical delivery | ARQP-v2 overhead ratio |
 | --------: | -----------------: | -------------: | ------------------------: | --------------------: | ---------------------: |
-| 0.00 | 0.0000 | 0.0000 | 1.0000 | 1.0000 | 0.7370 |
-| 0.05 | 0.0100 | 0.0550 | 1.0000 | 0.9300 | 0.7593 |
-| 0.10 | 0.0200 | 0.1025 | 0.9900 | 0.8750 | 0.7652 |
-| 0.20 | 0.0750 | 0.2175 | 0.9950 | 0.7650 | 0.7943 |
-| 0.30 | 0.1050 | 0.3225 | 0.9700 | 0.6600 | 0.8047 |
+| 0.00 | 0.0000 | 0.0000 | 1.0000 | 1.0000 | 0.7645 |
+| 0.05 | 0.0100 | 0.0550 | 1.0000 | 0.9300 | 0.7844 |
+| 0.10 | 0.0200 | 0.1025 | 0.9900 | 0.8750 | 0.7892 |
+| 0.20 | 0.0775 | 0.2175 | 0.9900 | 0.7650 | 0.8154 |
+| 0.30 | 0.1075 | 0.3225 | 0.9650 | 0.6600 | 0.8243 |
 <!-- arqp-results:end -->
 
 In the simulated lossy environment, ARQP-v2 reduced final packet loss compared with the UDP baseline across all tested non-zero drop rates.
@@ -413,7 +421,7 @@ pytest
 Expected result:
 
 ```text
-71 passed
+90 passed
 ```
 
 ---
@@ -423,8 +431,12 @@ Expected result:
 Before publishing or submitting the project, verify:
 
 * `pytest` passes
+* `ruff` and `mypy` pass
+* `python -m build` succeeds
+* wheel install/import smoke check succeeds
 * `run_all_experiments.py` runs
 * `plot_results.py` runs
+* example client/server smoke test passes
 * UDP baseline comparison is available
 * TCP baseline reference is available
 * `results/summary.csv` is generated
@@ -440,7 +452,7 @@ Before publishing or submitting the project, verify:
 Recommended release tag:
 
 ```text
-v1.0-research
+v1.0.0rc1
 ```
 
 See [RELEASE_NOTES.md](RELEASE_NOTES.md).

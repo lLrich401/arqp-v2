@@ -24,6 +24,11 @@ The current design is intentionally small so that the recovery behavior can be i
 - R1_FRESH is intentionally not recovered by default, so fresh-state traffic can be dropped without repair.
 - Congestion control is minimal and should not be considered production-ready.
 - Key exchange is not implemented; AEAD uses a pre-shared key model.
+- A single `ARQPConnection` binds to one remote address and remote connection ID; connection migration is not implemented.
+- Replay protection is a bounded in-memory sequence window, not a full session resumption or key-rotation design.
+- State cleanup uses local TTL and bounded windows; it is not a full production session lifecycle manager.
+- HELLO validates preconfigured protocol/security/direction settings, but it is not a cryptographic key exchange.
+- `SecurityMode.NONE` is restricted to loopback IP peers by default, but it remains unauthenticated and should not be used on real networks.
 - QUIC DATAGRAM integration is future work.
 
 ## Deployment Status

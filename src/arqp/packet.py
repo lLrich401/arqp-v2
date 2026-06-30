@@ -9,9 +9,9 @@ from .crypto import TAG_SIZE, make_tag, verify_tag
 from .security import AEAD_TAG_SIZE, CLIENT_TO_SERVER, SecurityMode, decrypt_payload, encrypt_payload
 
 # magic(2), version(1), type(1), priority(1), flags(1),
-# connection_id(8), seq(4), deadline_ms(2), fec_group_id(4),
-# fec_index(1), fec_k(1), fec_m(1), payload_len(2)
-HEADER_FORMAT = "!2sBBBBQIHIBBBH"
+# connection_id(8), seq(4), sent_at_ms(8), deadline_ms(2),
+# fec_group_id(4), fec_index(1), fec_k(1), fec_m(1), payload_len(2)
+HEADER_FORMAT = "!2sBBBBQIQHIBBBH"
 HEADER_SIZE = struct.calcsize(HEADER_FORMAT)
 
 UINT8_MAX = 0xFF
@@ -75,6 +75,7 @@ def _pack_header(packet: Packet) -> bytes:
     _require_uint("flags", packet.flags, UINT8_MAX)
     _require_uint("connection_id", packet.connection_id, UINT64_MAX)
     _require_uint("seq", packet.seq, UINT32_MAX)
+    _require_uint("sent_at_ms", packet.sent_at_ms, UINT64_MAX)
     _require_uint("deadline_ms", packet.deadline_ms, UINT16_MAX)
     _require_uint("fec_group_id", packet.fec_group_id, UINT32_MAX)
     _require_uint("fec_index", packet.fec_index, UINT8_MAX)
@@ -90,6 +91,7 @@ def _pack_header(packet: Packet) -> bytes:
         packet.flags,
         packet.connection_id,
         packet.seq,
+        packet.sent_at_ms,
         packet.deadline_ms,
         packet.fec_group_id,
         packet.fec_index,
@@ -109,6 +111,7 @@ def _unpack_header(header: bytes) -> tuple[int, ...]:
         flags,
         connection_id,
         seq,
+        sent_at_ms,
         deadline_ms,
         fec_group_id,
         fec_index,
@@ -137,7 +140,7 @@ def _unpack_header(header: bytes) -> tuple[int, ...]:
         fec_k,
         fec_m,
         payload_len,
-        0,
+        sent_at_ms,
     )
 
 

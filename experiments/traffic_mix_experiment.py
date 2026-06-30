@@ -7,7 +7,6 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from arqp import SecurityMode
 from common import (
     DEFAULT_DROP_RATES,
     LOSS_MODEL_BURST,
@@ -19,6 +18,7 @@ from common import (
 from run_loss_experiment import run_trial as run_arqp_trial
 from udp_baseline import run_trial as run_udp_trial
 
+from arqp import SecurityMode
 
 DEFAULT_R2_RATIOS = [0.25, 0.5, 0.75]
 

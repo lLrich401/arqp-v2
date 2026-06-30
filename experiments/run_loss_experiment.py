@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import argparse
-import socket
 import sys
 from pathlib import Path
 
@@ -10,10 +9,6 @@ from cryptography.exceptions import InvalidTag
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from arqp import ARQPConnection, PacketType, Priority, SecurityMode
-from arqp.constants import MAX_PACKET_SIZE
-from arqp.security import CLIENT_TO_SERVER, SERVER_TO_CLIENT
-from arqp.transport.base import Address, Transport
 from common import (
     DEFAULT_DROP_RATES,
     LOSS_MODEL_BURST,
@@ -24,6 +19,11 @@ from common import (
     build_loss_model,
     write_csv,
 )
+
+from arqp import ARQPConnection, PacketType, Priority, SecurityMode
+from arqp.constants import MAX_PACKET_SIZE
+from arqp.security import CLIENT_TO_SERVER, SERVER_TO_CLIENT
+from arqp.transport.base import Address, Transport
 
 
 class MemoryTransport(Transport):
@@ -36,7 +36,7 @@ class MemoryTransport(Transport):
 
     def recv(self, max_size: int = MAX_PACKET_SIZE) -> tuple[bytes, Address]:
         if not self.incoming:
-            raise socket.timeout()
+            raise TimeoutError()
         return self.incoming.pop(0)
 
     def close(self) -> None:
@@ -55,7 +55,7 @@ def deliver_client_packets_to_server(
     verbose: bool = False,
 ) -> int:
     next_index = len(client_transport.sent)
-    for raw, addr in client_transport.sent[start_index:]:
+    for raw, _addr in client_transport.sent[start_index:]:
         packet = safe_decode_for_experiment(server, raw, client.tx_direction_id, verbose)
         if packet is None:
             continue
@@ -103,7 +103,7 @@ def deliver_server_nacks_to_client(
     verbose: bool = False,
 ) -> int:
     next_index = len(server_transport.sent)
-    for raw, addr in server_transport.sent[start_index:]:
+    for raw, _addr in server_transport.sent[start_index:]:
         packet = safe_decode_for_experiment(client, raw, server.tx_direction_id, verbose)
         if packet is None or packet.packet_type != PacketType.NACK:
             continue
@@ -237,7 +237,7 @@ def run_trial(
             break
 
     delivered_to_client = 0
-    for raw, addr in server_transport.sent:
+    for raw, _addr in server_transport.sent:
         packet = safe_decode_for_experiment(client, raw, server.tx_direction_id, verbose)
         if packet is None:
             continue
@@ -270,6 +270,7 @@ def run_trial(
     return {
         "sent_packets": metrics.sent_packets + client.metrics.metrics.sent_packets,
         "received_packets": metrics.received_packets + client.metrics.metrics.received_packets,
+        "wire_received_packets": metrics.wire_received_packets + client_metrics.wire_received_packets,
         "expected_data_packets": expected_data_packets,
         "delivered_data_packets": delivered_data_count,
         "detected_missing_data_count": metrics.detected_missing_data_count,
@@ -287,6 +288,13 @@ def run_trial(
         "sent_control_packets": metrics.sent_control_packets + client_metrics.sent_control_packets,
         "received_data_packets": metrics.received_data_packets + client_metrics.received_data_packets,
         "received_control_packets": metrics.received_control_packets + client_metrics.received_control_packets,
+        "wire_received_data_packets": metrics.wire_received_data_packets + client_metrics.wire_received_data_packets,
+        "wire_received_control_packets": (
+            metrics.wire_received_control_packets + client_metrics.wire_received_control_packets
+        ),
+        "dropped_packets": metrics.dropped_packets + client_metrics.dropped_packets,
+        "dropped_data_packets": metrics.dropped_data_packets + client_metrics.dropped_data_packets,
+        "dropped_control_packets": metrics.dropped_control_packets + client_metrics.dropped_control_packets,
         "auth_failed_packets": metrics.auth_failed_packets + client_metrics.auth_failed_packets,
         "detected_loss_rate": metrics.raw_loss_rate,
         "raw_loss_rate": metrics.raw_loss_rate,
@@ -313,6 +321,7 @@ FIELDS = [
     "drop_rate",
     "sent_packets",
     "received_packets",
+    "wire_received_packets",
     "expected_data_packets",
     "delivered_data_packets",
     "detected_missing_data_count",
@@ -330,6 +339,11 @@ FIELDS = [
     "sent_control_packets",
     "received_data_packets",
     "received_control_packets",
+    "wire_received_data_packets",
+    "wire_received_control_packets",
+    "dropped_packets",
+    "dropped_data_packets",
+    "dropped_control_packets",
     "auth_failed_packets",
     "detected_loss_rate",
     "raw_loss_rate",

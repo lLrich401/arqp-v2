@@ -1,4 +1,5 @@
 import pytest
+from cryptography.exceptions import InvalidTag
 
 from arqp import Packet, PacketType, Priority, decode_packet, encode_packet
 from arqp.connection import ARQPConnection
@@ -11,7 +12,6 @@ from arqp.security import (
     decrypt_payload,
     encrypt_payload,
 )
-
 
 KEY = b"k" * 32
 
@@ -32,7 +32,7 @@ def test_aead_decrypt_fails_when_payload_is_tampered():
     encrypted = bytearray(encrypt_payload(header, packet.payload, packet.seq, packet.connection_id, CLIENT_TO_SERVER, KEY))
     encrypted[0] ^= 0x01
 
-    with pytest.raises(Exception):
+    with pytest.raises(InvalidTag):
         decrypt_payload(header, bytes(encrypted), packet.seq, packet.connection_id, CLIENT_TO_SERVER, KEY)
 
 
@@ -43,7 +43,7 @@ def test_aead_decrypt_fails_when_header_is_tampered():
     tampered_header = bytearray(header)
     tampered_header[4] ^= 0x01
 
-    with pytest.raises(Exception):
+    with pytest.raises(InvalidTag):
         decrypt_payload(bytes(tampered_header), encrypted, packet.seq, packet.connection_id, CLIENT_TO_SERVER, KEY)
 
 
@@ -119,5 +119,5 @@ def test_aead_decode_requires_sender_direction_id(monkeypatch):
     decoded = receiver.decode_incoming_packet(raw, CLIENT_TO_SERVER)
 
     assert decoded.payload == packet.payload
-    with pytest.raises(Exception):
+    with pytest.raises(InvalidTag):
         receiver.decode_incoming_packet(raw, SERVER_TO_CLIENT)

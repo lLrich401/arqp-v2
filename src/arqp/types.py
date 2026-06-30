@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+
 from .constants import Priority
 
 
@@ -22,10 +23,16 @@ class NetworkMetrics:
     nack_rate: float = 0.0
     sent_packets: int = 0
     received_packets: int = 0
+    wire_received_packets: int = 0
     sent_data_packets: int = 0
     sent_control_packets: int = 0
     received_data_packets: int = 0
     received_control_packets: int = 0
+    wire_received_data_packets: int = 0
+    wire_received_control_packets: int = 0
+    dropped_packets: int = 0
+    dropped_data_packets: int = 0
+    dropped_control_packets: int = 0
     auth_failed_packets: int = 0
     retransmitted_packets: int = 0
     fec_packets: int = 0

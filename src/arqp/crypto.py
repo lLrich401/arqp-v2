@@ -1,5 +1,5 @@
-import hmac
 import hashlib
+import hmac
 
 TAG_SIZE = 16
 

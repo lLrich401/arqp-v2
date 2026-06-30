@@ -3,8 +3,8 @@ from __future__ import annotations
 import heapq
 from dataclasses import dataclass, field
 
-from .constants import Priority, CongestionState
 from .congestion import should_drop
+from .constants import CongestionState
 from .packet import Packet, now_ms_epoch
 
 

@@ -7,7 +7,6 @@ from itertools import combinations
 from .constants import Priority
 from .packet import Packet
 
-
 FEC_REPAIR_MAGIC_V1 = b"FX"
 FEC_REPAIR_MAGIC_V2 = b"F2"
 FEC_REPAIR_MAGIC = FEC_REPAIR_MAGIC_V2
@@ -226,7 +225,7 @@ def invert_matrix(matrix: list[list[int]]) -> list[list[int]] | None:
                 continue
             work[row] = [
                 value ^ gf_mul(factor, pivot_value)
-                for value, pivot_value in zip(work[row], work[col])
+                for value, pivot_value in zip(work[row], work[col], strict=True)
             ]
 
     return [row[size:] for row in work]

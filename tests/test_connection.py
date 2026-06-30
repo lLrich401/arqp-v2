@@ -1,10 +1,21 @@
-import socket
 import time
 
+import pytest
+
 from arqp import ARQPConnection, Packet, PacketType, Priority, SecurityMode, decode_packet, encode_packet
-from arqp.connection import FEC_GROUP_K, NackLimiter
+from arqp.connection import (
+    FEC_GROUP_K,
+    MAX_DATA_SEQ,
+    MAX_NACK_EXPANDED_SEQS,
+    REPLAY_WINDOW_SIZE,
+    STATE_TTL_MS,
+    NackLimiter,
+    NackRange,
+    PendingNack,
+)
 from arqp.constants import DEFAULT_SECRET_KEY, MAX_PACKET_SIZE
-from arqp.fec import build_xor_repair, decode_repair_payload, encode_repair_payload
+from arqp.fec import FECGroupKey, build_xor_repair, decode_repair_payload, encode_repair_payload
+from arqp.packet import now_ms_epoch
 from arqp.security import CLIENT_TO_SERVER, SERVER_TO_CLIENT
 
 
@@ -18,7 +29,7 @@ class MemoryTransport:
 
     def recv(self, max_size: int = MAX_PACKET_SIZE) -> tuple[bytes, tuple[str, int]]:
         if not self.incoming:
-            raise socket.timeout()
+            raise TimeoutError()
         return self.incoming.pop(0)
 
     def close(self) -> None:
@@ -63,6 +74,357 @@ def test_ack_packet_is_not_echoed():
     assert received is not None
     assert received[0].packet_type == PacketType.ACK
     assert transport.sent == []
+
+
+def test_first_remote_connection_id_is_accepted_even_when_local_id_differs():
+    transport = MemoryTransport()
+    peer = ("127.0.0.1", 9000)
+    conn = ARQPConnection(transport, connection_id=123)
+    packet = Packet(PacketType.DATA, Priority.R1_FRESH, 456, 1, b"hello")
+    push_incoming(transport, packet, peer)
+
+    received = conn.recv_once()
+
+    assert received is not None
+    assert received[0].connection_id == 456
+    assert conn.peer_connection_id == 456
+
+
+def test_preconfigured_peer_is_rebound_to_first_received_address():
+    transport = MemoryTransport()
+    conn = ARQPConnection(transport, peer=("localhost", 9000), connection_id=123)
+    push_incoming(transport, Packet(PacketType.DATA, Priority.R1_FRESH, 456, 1, b"hello"), ("127.0.0.1", 9000))
+
+    received = conn.recv_once()
+
+    assert received is not None
+    assert received[0].payload == b"hello"
+    assert conn.peer == ("127.0.0.1", 9000)
+
+
+def test_unexpected_remote_connection_id_is_dropped_after_peer_is_bound(capsys):
+    transport = MemoryTransport()
+    peer = ("127.0.0.1", 9000)
+    conn = ARQPConnection(transport, connection_id=123, fec_debug_side="test")
+    push_incoming(transport, Packet(PacketType.DATA, Priority.R1_FRESH, 456, 1, b"first"), peer)
+    push_incoming(transport, Packet(PacketType.DATA, Priority.R1_FRESH, 789, 2, b"wrong-connection"), peer)
+
+    first = conn.recv_once()
+    second = conn.recv_once()
+
+    assert first is not None
+    assert first[0].payload == b"first"
+    assert second is None
+    assert conn.metrics.metrics.received_data_packets == 1
+    assert "connection-id-mismatch expected=456 got=789 action=drop" in capsys.readouterr().out
+
+
+def test_unexpected_peer_address_is_dropped_after_peer_is_bound(capsys):
+    transport = MemoryTransport()
+    conn = ARQPConnection(transport, connection_id=123, fec_debug_side="test")
+    push_incoming(transport, Packet(PacketType.DATA, Priority.R1_FRESH, 456, 1, b"first"), ("127.0.0.1", 9000))
+    push_incoming(transport, Packet(PacketType.DATA, Priority.R1_FRESH, 456, 2, b"wrong-peer"), ("127.0.0.1", 9001))
+
+    first = conn.recv_once()
+    second = conn.recv_once()
+
+    assert first is not None
+    assert first[0].payload == b"first"
+    assert second is None
+    assert conn.metrics.metrics.received_data_packets == 1
+    assert "peer-mismatch expected=('127.0.0.1', 9000) got=('127.0.0.1', 9001) action=drop" in capsys.readouterr().out
+
+
+def test_large_nack_range_is_rejected_without_expansion():
+    payload = ARQPConnection._encode_nack_ranges([NackRange(1, MAX_NACK_EXPANDED_SEQS + 1)])
+
+    assert ARQPConnection._decode_nack_ranges(payload) is None
+
+
+def test_duplicate_data_is_not_delivered_twice(capsys):
+    transport = MemoryTransport()
+    peer = ("127.0.0.1", 9000)
+    conn = ARQPConnection(transport, connection_id=123, fec_debug_side="test")
+    packet = Packet(PacketType.DATA, Priority.R1_FRESH, 123, 1, b"once")
+    push_incoming(transport, packet, peer)
+    push_incoming(transport, packet, peer)
+
+    first = conn.recv_once()
+    second = conn.recv_once()
+
+    assert first is not None
+    assert first[0].payload == b"once"
+    assert second is None
+    assert "duplicate-data seq=1 action=drop" in capsys.readouterr().out
+
+
+def test_stale_data_outside_replay_window_is_dropped(capsys):
+    transport = MemoryTransport()
+    peer = ("127.0.0.1", 9000)
+    conn = ARQPConnection(transport, connection_id=123, fec_debug_side="test")
+    push_incoming(transport, Packet(PacketType.DATA, Priority.R1_FRESH, 123, 1, b"first"), peer)
+    push_incoming(transport, Packet(PacketType.DATA, Priority.R1_FRESH, 123, REPLAY_WINDOW_SIZE + 2, b"latest"), peer)
+    push_incoming(transport, Packet(PacketType.DATA, Priority.R1_FRESH, 123, 2, b"stale"), peer)
+
+    first = conn.recv_once()
+    latest = conn.recv_once()
+    stale = conn.recv_once()
+
+    assert first is not None
+    assert first[0].payload == b"first"
+    assert latest is not None
+    assert latest[0].payload == b"latest"
+    assert stale is None
+    assert f"replay-stale type=DATA seq=2 highest={REPLAY_WINDOW_SIZE + 2} action=drop" in capsys.readouterr().out
+
+
+def test_duplicate_control_packet_does_not_reprocess_nack(capsys):
+    transport = MemoryTransport()
+    peer = ("127.0.0.1", 9000)
+    conn = ARQPConnection(transport, peer=peer, connection_id=123, fec_debug_side="test")
+    conn.send_data(b"cached", Priority.R2_PROTECTED)
+    transport.sent.clear()
+    nack = Packet(
+        PacketType.NACK,
+        Priority.R3_CRITICAL,
+        123,
+        99,
+        ARQPConnection._encode_nack_ranges([NackRange(1, 1)]),
+    )
+    push_incoming(transport, nack, peer)
+    push_incoming(transport, nack, peer)
+
+    first = conn.recv_once()
+    second = conn.recv_once()
+
+    assert first is not None
+    assert first[0].packet_type == PacketType.NACK
+    assert second is None
+    retransmits = [
+        packet
+        for packet in decode_sent_packets(conn, transport)
+        if packet.packet_type == PacketType.DATA and packet.seq == 1
+    ]
+    assert len(retransmits) == 1
+    assert "control-replay type=NACK seq=99 action=drop" in capsys.readouterr().out
+
+
+def test_send_data_rejects_exhausted_data_sequence_space():
+    transport = MemoryTransport()
+    conn = ARQPConnection(transport, peer=("127.0.0.1", 9000), connection_id=123)
+    conn.next_seq = MAX_DATA_SEQ + 1
+
+    with pytest.raises(RuntimeError, match="data sequence space exhausted"):
+        conn.send_data(b"too-late", Priority.R1_FRESH)
+
+
+def test_wire_and_accepted_receive_metrics_are_separate_for_dropped_data(capsys):
+    transport = MemoryTransport()
+    peer = ("127.0.0.1", 9000)
+    conn = ARQPConnection(transport, connection_id=123, fec_debug_side="test")
+    packet = Packet(PacketType.DATA, Priority.R1_FRESH, 123, 1, b"once")
+    push_incoming(transport, packet, peer)
+    push_incoming(transport, packet, peer)
+
+    conn.recv_once()
+    conn.recv_once()
+
+    metrics = conn.metrics.metrics
+    assert metrics.wire_received_packets == 2
+    assert metrics.wire_received_data_packets == 2
+    assert metrics.received_packets == 1
+    assert metrics.received_data_packets == 1
+    assert metrics.dropped_packets == 1
+    assert metrics.dropped_data_packets == 1
+    assert "duplicate-data seq=1 action=drop" in capsys.readouterr().out
+
+
+def test_expired_wire_data_is_dropped_using_serialized_sent_timestamp(capsys):
+    transport = MemoryTransport()
+    peer = ("127.0.0.1", 9000)
+    conn = ARQPConnection(transport, connection_id=123, fec_debug_side="test")
+    old_packet = Packet(
+        PacketType.DATA,
+        Priority.R1_FRESH,
+        123,
+        1,
+        b"expired",
+        deadline_ms=1,
+        sent_at_ms=now_ms_epoch() - 1000,
+    )
+    push_incoming(transport, old_packet, peer)
+
+    received = conn.recv_once()
+
+    metrics = conn.metrics.metrics
+    assert received is None
+    assert metrics.wire_received_data_packets == 1
+    assert metrics.received_data_packets == 0
+    assert metrics.dropped_data_packets == 1
+    assert "expired-data seq=1 action=drop" in capsys.readouterr().out
+
+
+def test_hello_handshake_roundtrip_validates_peer_metadata():
+    client_transport = MemoryTransport()
+    server_transport = MemoryTransport()
+    server_addr = ("127.0.0.1", 9000)
+    client_addr = ("127.0.0.1", 50000)
+    client = ARQPConnection(
+        client_transport,
+        peer=server_addr,
+        connection_id=111,
+        tx_direction_id=CLIENT_TO_SERVER,
+        rx_direction_id=SERVER_TO_CLIENT,
+    )
+    server = ARQPConnection(
+        server_transport,
+        connection_id=222,
+        tx_direction_id=SERVER_TO_CLIENT,
+        rx_direction_id=CLIENT_TO_SERVER,
+    )
+
+    client.send_hello()
+    server_transport.incoming.append((client_transport.sent[-1][0], client_addr))
+    server_item = server.recv_once()
+    client_transport.incoming.append((server_transport.sent[-1][0], server_addr))
+    client_item = client.recv_once()
+
+    assert server_item is not None
+    assert server_item[0].packet_type == PacketType.HELLO
+    assert client_item is not None
+    assert client_item[0].packet_type == PacketType.HELLO
+    assert server.handshake_complete
+    assert client.handshake_complete
+    assert server.peer_connection_id == 111
+    assert client.peer_connection_id == 222
+    assert server.peer_hello is not None
+    assert server.peer_hello["security_mode"] == SecurityMode.HMAC
+    assert server.peer_hello["direction_id"] == CLIENT_TO_SERVER
+    assert client.peer_hello is not None
+    assert client.peer_hello["direction_id"] == SERVER_TO_CLIENT
+
+
+def test_require_handshake_blocks_data_until_hello_completes():
+    client_transport = MemoryTransport()
+    server_transport = MemoryTransport()
+    server_addr = ("127.0.0.1", 9000)
+    client_addr = ("127.0.0.1", 50000)
+    client = ARQPConnection(
+        client_transport,
+        peer=server_addr,
+        connection_id=111,
+        tx_direction_id=CLIENT_TO_SERVER,
+        rx_direction_id=SERVER_TO_CLIENT,
+        require_handshake=True,
+    )
+    server = ARQPConnection(
+        server_transport,
+        connection_id=222,
+        tx_direction_id=SERVER_TO_CLIENT,
+        rx_direction_id=CLIENT_TO_SERVER,
+    )
+
+    with pytest.raises(RuntimeError, match="HELLO handshake is not complete"):
+        client.send_data(b"blocked", Priority.R1_FRESH)
+
+    client.send_hello()
+    server_transport.incoming.append((client_transport.sent[-1][0], client_addr))
+    server.recv_once()
+    client_transport.incoming.append((server_transport.sent[-1][0], server_addr))
+    client.recv_once()
+    client_transport.sent.clear()
+
+    seq = client.send_data(b"allowed", Priority.R1_FRESH)
+
+    assert seq == 1
+    assert decode_sent_packets(client, client_transport)[0].packet_type == PacketType.DATA
+
+
+def test_invalid_hello_payload_is_dropped(capsys):
+    transport = MemoryTransport()
+    peer = ("127.0.0.1", 50000)
+    conn = ARQPConnection(
+        transport,
+        connection_id=123,
+        rx_direction_id=CLIENT_TO_SERVER,
+        fec_debug_side="test",
+    )
+    push_incoming(transport, Packet(PacketType.HELLO, Priority.R3_CRITICAL, 456, 10, b"bad"), peer)
+
+    received = conn.recv_once()
+
+    assert received is None
+    assert not conn.handshake_complete
+    assert conn.metrics.metrics.dropped_control_packets == 1
+    assert "hello-invalid action=drop" in capsys.readouterr().out
+
+
+def test_cleanup_state_removes_expired_cache_and_fec_state():
+    transport = MemoryTransport()
+    conn = ARQPConnection(transport, peer=("127.0.0.1", 9000), connection_id=123)
+    now = now_ms_epoch()
+    old = now - STATE_TTL_MS - 1
+    key = FECGroupKey(Priority.R2_PROTECTED, 1)
+    conn.sent_cache[1] = Packet(PacketType.DATA, Priority.R2_PROTECTED, 123, 1, b"old", sent_at_ms=old)
+    conn.pending_nacks[2] = PendingNack(2, Priority.R2_PROTECTED, ("127.0.0.1", 9000), old, old, key)
+    conn.received_fec[key].append(
+        Packet(PacketType.FEC, Priority.R2_PROTECTED, 123, 100, b"repair", fec_group_id=1, sent_at_ms=old)
+    )
+    conn.received_fec_data[key].append(
+        Packet(PacketType.DATA, Priority.R2_PROTECTED, 123, 3, b"old", fec_group_id=1, sent_at_ms=old)
+    )
+    conn.pending_fec_missing[key] = [3]
+    conn.highest_data_seq = REPLAY_WINDOW_SIZE + 10
+    conn.received_data_priorities[1] = Priority.R2_PROTECTED
+    conn.recovered_payloads[1] = b"old"
+    conn.recovered_data_seqs.add(1)
+    conn.acked_data_seqs.add(1)
+    conn.nacked_data_seqs.add(1)
+
+    conn._cleanup_state(now)
+
+    assert conn.sent_cache == {}
+    assert conn.pending_nacks == {}
+    assert key not in conn.received_fec
+    assert key not in conn.received_fec_data
+    assert key not in conn.pending_fec_missing
+    assert conn.received_data_priorities == {}
+    assert conn.recovered_payloads == {}
+    assert conn.recovered_data_seqs == set()
+    assert conn.acked_data_seqs == set()
+    assert conn.nacked_data_seqs == set()
+
+
+def test_none_security_warns_and_blocks_non_loopback_send():
+    import arqp.connection as connection_module
+
+    connection_module._WARNED_NONE_MODE = False
+    transport = MemoryTransport()
+    with pytest.warns(RuntimeWarning, match="SecurityMode.NONE disables authentication"):
+        conn = ARQPConnection(
+            transport,
+            peer=("203.0.113.10", 9000),
+            connection_id=123,
+            security_mode=SecurityMode.NONE,
+        )
+
+    with pytest.raises(RuntimeError, match="restricted to loopback"):
+        conn.send_data(b"insecure", Priority.R1_FRESH)
+
+
+def test_none_security_allows_explicit_insecure_remote_override():
+    transport = MemoryTransport()
+    conn = ARQPConnection(
+        transport,
+        peer=("203.0.113.10", 9000),
+        connection_id=123,
+        security_mode=SecurityMode.NONE,
+        allow_insecure_remote=True,
+    )
+
+    conn.send_data(b"insecure-test", Priority.R1_FRESH)
+
+    assert len(transport.sent) == 1
 
 
 def test_ack_seq_gap_does_not_generate_nack(capsys):

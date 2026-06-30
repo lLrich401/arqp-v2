@@ -18,7 +18,6 @@ from common import (
     write_csv,
 )
 
-
 FIELDS = [
     "drop_rate",
     "sent_packets",
@@ -84,7 +83,7 @@ def run_trial(
     delivered_r3_packets = 0
 
     delivery_latencies: list[float] = []
-    for i, (payload, priority_name) in enumerate(zip(payloads, priority_names)):
+    for i, (_payload, priority_name) in enumerate(zip(payloads, priority_names, strict=True)):
         delivered = not loss.should_drop_data()
         is_critical = is_critical_priority(priority_name)
         if priority_name == "R2_PROTECTED":

@@ -1,5 +1,53 @@
 # Release Notes
 
+## v1.0.0rc1
+
+This release candidate tightens the protocol surface and project quality gates. It includes a wire-format breaking change from packet version 2 to version 3.
+
+### Breaking Changes
+
+- Wire protocol version is now `3`.
+- The fixed ARQP header now serializes `sent_at_ms`, increasing the header from 29 bytes to 37 bytes.
+- `SecurityMode.NONE` warns at construction time and blocks non-loopback IP peers unless `allow_insecure_remote=True` is passed.
+
+### Added
+
+- HELLO preflight control packet with version, security-mode, and direction validation.
+- Optional `require_handshake=True` mode to block DATA sends until HELLO completes.
+- Remote address and remote `connection_id` binding for each `ARQPConnection`.
+- DATA/control replay windows that suppress duplicate DATA delivery and duplicate control reprocessing.
+- Receiver-side deadline enforcement using serialized `sent_at_ms`.
+- Separate `wire_received_*`, accepted `received_*`, and `dropped_*` metrics.
+- TTL/window cleanup for retransmission cache, pending NACKs, FEC receive groups, and replay bookkeeping.
+- NACK range expansion limit to avoid oversized control payload processing.
+- Stronger default connection IDs using `secrets.randbits`.
+- GitHub Actions CI for lint, type check, tests, compile check, and package build.
+- Ruff and mypy configuration.
+- `py.typed` marker for typed package consumers.
+- Subprocess smoke test for `examples/server.py` and `examples/client.py`.
+- Wheel/sdist packaging validation.
+
+### Experiment Refresh
+
+- Regenerated random-loss ARQP/UDP/TCP CSVs and summary.
+- Regenerated burst-loss summary.
+- Regenerated traffic-mix CSV.
+- Regenerated PNG result graphs.
+- Updated README result tables from the refreshed summary.
+
+### Validation
+
+Current local validation:
+
+```text
+ruff: all checks passed
+mypy: no issues found in 18 source files
+pytest: 90 passed
+compileall: passed
+python -m build: built sdist and wheel
+wheel install/import smoke check: passed
+```
+
 ## v1.0-research
 
 This release packages ARQP-v2 as a research-ready prototype for GitHub publication, competition submission, and portfolio review.
@@ -50,7 +98,7 @@ The generated `results/summary.csv` shows:
 Current validation:
 
 ```text
-71 passed
+90 passed
 ```
 
 ## Known Limitations

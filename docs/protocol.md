@@ -17,6 +17,7 @@ ARQP-v2 is a priority-aware realtime transport prototype over UDP.
 original payload
 -> add plaintext DATA payload to FEC group
 -> build FEC repair from plaintext DATA payloads
+-> stamp sent_at_ms for deadline enforcement
 -> encode header
 -> apply security to payload
 -> UDP send
@@ -77,11 +78,13 @@ Continuous losses can be encoded as NACK ranges:
 2-4,8,10-12
 ```
 
+NACK range decoding rejects malformed payloads and ranges that would expand to more than 1024 sequence numbers.
+
 ## Security Layer
 
 Modes:
 
-- NONE: Experimental mode without authentication or encryption.
+- NONE: Experimental mode without authentication or encryption. It warns at construction time and is restricted to loopback IP peers unless `allow_insecure_remote=True`.
 - HMAC: MVP authentication mode using HMAC-SHA256 over header and payload.
 - AEAD: Raw UDP deployment mode using ChaCha20-Poly1305.
 
@@ -114,6 +117,36 @@ ARQP_SHARED_KEY
 
 If the environment variable is missing, development examples use a built-in development key and print a warning.
 
+## HELLO Handshake
+
+HELLO is an explicit preflight control packet. Its payload carries:
+
+```text
+magic = "H1"
+protocol version
+security mode id
+sender direction id
+```
+
+The receiver validates version, security mode, and direction id against the local connection configuration. A valid HELLO binds the same remote address and remote `connection_id` rules used by DATA/FEC/control packets, records peer metadata, and marks `handshake_complete`.
+
+If a peer receives a valid HELLO and has not sent its own HELLO yet, it automatically sends a HELLO response. The examples send HELLO before application DATA. Existing programmatic tests and in-memory experiments can still drive packet flows directly without requiring a completed handshake.
+
+Applications that want to enforce the preflight can construct `ARQPConnection(require_handshake=True)`. In that mode, `send_data()` fails until a valid peer HELLO has completed.
+
+## Connection Binding
+
+Each `ARQPConnection` instance binds to the first accepted remote address and remote `connection_id`.
+Outgoing packets continue to use the local `connection_id`, so client and server examples may use different IDs in each direction. Once the remote identity is bound, packets from a different address or a different remote `connection_id` are dropped before they update metrics or recovery state.
+
+## Sequence Replay Window
+
+DATA packets use sequence numbers `1..0x7fffffff`. Control packets are allocated from `0x80000000..0xffffffff`.
+
+The receiver keeps a bounded replay window for recently accepted DATA sequence numbers. Duplicate DATA packets are dropped before application delivery, and DATA packets older than the replay window are treated as stale replay. Recovered DATA is also registered in the replay window, so a late original copy of the same DATA sequence is not delivered a second time.
+
+Control packet sequence numbers are also remembered in the replay window. A repeated ACK, NACK, FEC, HELLO, or CLOSE with the same control sequence number is dropped before reprocessing. This prevents duplicate NACK packets from triggering repeated retransmissions.
+
 ## Receive State Machines
 
 ### DATA receive flow
@@ -125,7 +158,7 @@ UDP packet
 -> dispatch PacketType.DATA
 -> record DATA seq and priority
 -> record FEC shard when fec_group_id > 0
--> drop expired DATA
+-> drop expired, duplicate, or stale replay DATA
 -> ACK only when policy requires it or the DATA was recovered
 -> run DATA loss detection for R2/R3
 -> deliver DATA to application
@@ -219,3 +252,18 @@ uint32 start, uint32 end
 ```
 
 Multiple NACK ranges are encoded by concatenating range records.
+Decoding rejects malformed ranges and payloads that would expand to more than 1024 sequence numbers.
+
+## Metrics Model
+
+Metrics distinguish packets seen on the wire from packets accepted into protocol state:
+
+- `wire_received_*`: decoded packets observed at the transport boundary.
+- `received_*`: packets accepted after peer binding, replay, deadline, and control replay checks.
+- `dropped_*`: packets rejected after decode because of identity mismatch, replay, deadline, malformed HELLO, or similar policy checks.
+
+This keeps experiment counters from treating duplicate or replayed packets as successfully accepted application/protocol input.
+
+## State Cleanup
+
+`ARQPConnection` prunes old retransmission cache entries, pending NACKs, FEC receive groups, and replay bookkeeping using a bounded TTL. DATA sequence tracking is also bounded by the replay window, preventing long-running connections from retaining unbounded per-sequence state.

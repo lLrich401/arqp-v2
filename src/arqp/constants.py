@@ -1,7 +1,7 @@
 from enum import IntEnum
 
 MAGIC = b"AQ"
-VERSION = 2
+VERSION = 3
 MAX_PACKET_SIZE = 1200
 DEFAULT_SECRET_KEY = b"arqp-v2-dev-secret-change-me"
 

@@ -1,6 +1,6 @@
-from .constants import Priority, PacketType
-from .packet import Packet, encode_packet, decode_packet
 from .connection import ARQPConnection
+from .constants import PacketType, Priority
+from .packet import Packet, decode_packet, encode_packet
 from .security import SecurityMode
 
 __all__ = [

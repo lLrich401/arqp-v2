@@ -7,12 +7,12 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from arqp import SecurityMode
 from common import DEFAULT_DROP_RATES, LOSS_MODEL_BURST, LOSS_MODEL_RANDOM, write_csv
 from run_loss_experiment import run_experiment as run_arqp_experiment
 from tcp_baseline import run_experiment as run_tcp_experiment
 from udp_baseline import run_experiment as run_udp_experiment
 
+from arqp import SecurityMode
 
 SUMMARY_FIELDS = [
     "drop_rate",

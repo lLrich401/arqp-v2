@@ -1,29 +1,43 @@
 from __future__ import annotations
 
-import random
-import socket
+import secrets
 import struct
-from collections import defaultdict
+import warnings
+from collections import defaultdict, deque
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Callable
+from ipaddress import ip_address
 
 from cryptography.exceptions import InvalidTag
 
-from .constants import DEFAULT_SECRET_KEY, MAX_PACKET_SIZE, PacketType, Priority, CongestionState
-from .packet import Packet, encode_packet, decode_packet, now_ms_epoch
-from .reliability import ReceiveWindow, default_policy
-from .metrics import MetricsTracker
 from .congestion import classify_congestion
+from .constants import DEFAULT_SECRET_KEY, MAX_PACKET_SIZE, VERSION, CongestionState, PacketType, Priority
 from .fec import FECGroupKey, decode_repair_payload_metadata
 from .fec_manager import FECGroupManager
+from .metrics import MetricsTracker
+from .packet import Packet, decode_packet, encode_packet, now_ms_epoch
+from .reliability import ReceiveWindow, default_policy
 from .security import CLIENT_TO_SERVER, SERVER_TO_CLIENT, SecurityMode, load_shared_key
 from .transport.base import Address, Transport
 
-
 FEC_GROUP_K = 4
 CONTROL_SEQ_START = 0x80000000
+MAX_DATA_SEQ = CONTROL_SEQ_START - 1
 ACK_PAYLOAD_FORMAT = "!I"
 NACK_RANGE_FORMAT = "!II"
+MAX_NACK_EXPANDED_SEQS = 1024
+REPLAY_WINDOW_SIZE = 4096
+STATE_TTL_MS = 30_000
+MAX_SENT_CACHE_SIZE = 4096
+HELLO_MAGIC = b"H1"
+HELLO_PAYLOAD_FORMAT = "!2sBBI"
+SECURITY_MODE_IDS = {
+    SecurityMode.NONE: 0,
+    SecurityMode.HMAC: 1,
+    SecurityMode.AEAD: 2,
+}
+SECURITY_MODES_BY_ID = {value: key for key, value in SECURITY_MODE_IDS.items()}
+_WARNED_NONE_MODE = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,20 +103,35 @@ class ARQPConnection:
         tx_direction_id: int = CLIENT_TO_SERVER,
         rx_direction_id: int = SERVER_TO_CLIENT,
         fec_debug_side: str | None = None,
+        allow_insecure_remote: bool = False,
+        require_handshake: bool = False,
+        state_ttl_ms: int = STATE_TTL_MS,
     ) -> None:
         self.transport = transport
         self.peer = peer
-        self.connection_id = connection_id if connection_id is not None else random.getrandbits(64)
+        self.connection_id = connection_id if connection_id is not None else secrets.randbits(64)
+        self._peer_addr_bound = False
+        self.peer_connection_id: int | None = None
         self.security_mode = SecurityMode.parse(security_mode)
+        self.allow_insecure_remote = allow_insecure_remote
+        self.require_handshake = require_handshake
+        self.state_ttl_ms = state_ttl_ms
         self.secret_key = load_shared_key() if self.security_mode == SecurityMode.AEAD and secret_key == DEFAULT_SECRET_KEY else secret_key
         self.tx_direction_id = tx_direction_id
         self.rx_direction_id = rx_direction_id
         self.fec_debug_side = fec_debug_side
+        self.hello_sent = False
+        self.handshake_complete = False
+        self.peer_hello: dict[str, int | SecurityMode] | None = None
         self.next_seq = 1
         self._next_control_seq = CONTROL_SEQ_START
         self.recv_window = ReceiveWindow()
         self.data_recv_window = self.recv_window
         self.control_received: set[int] = set()
+        self._control_seq_order: deque[int] = deque()
+        self.seen_data_seqs: set[int] = set()
+        self._seen_data_seq_order: deque[int] = deque()
+        self.highest_data_seq = 0
         self.received_data_priorities: dict[int, Priority] = {}
         self.acked_data_seqs: set[int] = set()
         self.metrics = MetricsTracker()
@@ -119,7 +148,7 @@ class ARQPConnection:
         self.recovered_data_seqs: set[int] = set()
         self._app_queue: list[tuple[Packet, Address]] = []
         self._debug_queue: list[str] = []
-        self._recv_handlers: dict[PacketType, Callable[[Packet, Address], None]] = {
+        self._recv_handlers: dict[PacketType, Callable[[Packet, Address], bool]] = {
             PacketType.DATA: self._handle_data,
             PacketType.ACK: self._handle_ack,
             PacketType.NACK: self._handle_nack,
@@ -127,10 +156,17 @@ class ARQPConnection:
             PacketType.HELLO: self._handle_hello,
             PacketType.CLOSE: self._handle_close,
         }
+        self._warn_if_none_security()
 
     def send_data(self, payload: bytes, priority: Priority = Priority.R1_FRESH, tick: int = 0) -> int:
         if self.peer is None:
             raise RuntimeError("peer address is not set")
+        self._require_allowed_none_peer(self.peer)
+        if self.require_handshake and not self.handshake_complete:
+            raise RuntimeError("HELLO handshake is not complete")
+        if self.next_seq > MAX_DATA_SEQ:
+            raise RuntimeError("data sequence space exhausted")
+        self._cleanup_state()
 
         policy = default_policy(priority)
         packet = Packet(
@@ -152,9 +188,29 @@ class ARQPConnection:
             self._emit_fec_repair(fec_key, self.peer)
         if policy.require_ack or policy.allow_nack_repair:
             self.sent_cache[packet.seq] = packet
+        self._cleanup_state()
+        return packet.seq
+
+    def send_hello(self, addr: Address | None = None) -> int:
+        target = addr if addr is not None else self.peer
+        if target is None:
+            raise RuntimeError("peer address is not set")
+        self._require_allowed_none_peer(target)
+        packet = Packet(
+            PacketType.HELLO,
+            Priority.R3_CRITICAL,
+            self.connection_id,
+            self._allocate_control_seq(),
+            self._encode_hello_payload(),
+            sent_at_ms=now_ms_epoch(),
+        )
+        self._send_packet(packet, target)
+        self.hello_sent = True
         return packet.seq
 
     def _send_packet(self, packet: Packet, addr: Address) -> None:
+        if packet.sent_at_ms <= 0:
+            packet.sent_at_ms = now_ms_epoch()
         raw = encode_packet(packet, self.secret_key, self.security_mode, self.tx_direction_id)
         self.transport.send(raw, addr)
         header_overhead = len(raw) - len(packet.payload)
@@ -166,8 +222,9 @@ class ARQPConnection:
 
         try:
             raw, addr = self.transport.recv(MAX_PACKET_SIZE)
-        except socket.timeout:
+        except TimeoutError:
             self._flush_pending_nacks()
+            self._cleanup_state()
             if self._app_queue:
                 return self._app_queue.pop(0)
             return None
@@ -175,33 +232,130 @@ class ARQPConnection:
         try:
             packet = self.decode_incoming_packet(raw)
         except (InvalidTag, ValueError):
+            self.metrics.on_wire_received()
             self.metrics.on_auth_failed()
+            self.metrics.on_dropped()
             self._debug_loss("auth-fail action=drop")
             self._flush_pending_nacks()
+            self._cleanup_state()
             return None
-        self.metrics.on_received(packet.packet_type)
-        if self.peer is None:
-            self.peer = addr
 
+        self.metrics.on_wire_received(packet.packet_type)
+        if not self._accept_incoming_packet(packet, addr):
+            self.metrics.on_dropped(packet.packet_type)
+            self._flush_pending_nacks()
+            self._cleanup_state()
+            return None
+
+        deliver_packet = True
         handler = self._recv_handlers.get(packet.packet_type)
         if handler is not None:
-            handler(packet, addr)
+            deliver_packet = handler(packet, addr)
+
+        if deliver_packet:
+            self.metrics.on_received(packet.packet_type)
+        else:
+            self.metrics.on_dropped(packet.packet_type)
 
         self._flush_pending_nacks()
+        self._cleanup_state()
         if self._app_queue:
             return self._app_queue.pop(0)
-        return packet, addr
+        if deliver_packet:
+            return packet, addr
+        return None
 
     def decode_incoming_packet(self, raw: bytes, sender_direction_id: int | None = None) -> Packet:
         direction_id = self.rx_direction_id if sender_direction_id is None else sender_direction_id
         return decode_packet(raw, self.secret_key, self.security_mode, direction_id)
 
-    def _handle_data(self, packet: Packet, addr: Address) -> None:
+    def _encode_hello_payload(self) -> bytes:
+        return struct.pack(
+            HELLO_PAYLOAD_FORMAT,
+            HELLO_MAGIC,
+            VERSION,
+            SECURITY_MODE_IDS[self.security_mode],
+            self.tx_direction_id,
+        )
+
+    def _decode_hello_payload(self, payload: bytes) -> tuple[int, SecurityMode, int] | None:
+        if len(payload) != struct.calcsize(HELLO_PAYLOAD_FORMAT):
+            return None
+        try:
+            magic, version, mode_id, direction_id = struct.unpack(HELLO_PAYLOAD_FORMAT, payload)
+        except struct.error:
+            return None
+        if magic != HELLO_MAGIC:
+            return None
+        mode = SECURITY_MODES_BY_ID.get(mode_id)
+        if mode is None:
+            return None
+        return version, mode, direction_id
+
+    def _warn_if_none_security(self) -> None:
+        if self.security_mode != SecurityMode.NONE:
+            return
+        global _WARNED_NONE_MODE
+        if _WARNED_NONE_MODE:
+            return
+        warnings.warn(
+            "SecurityMode.NONE disables authentication and encryption; use only on loopback or in controlled tests",
+            RuntimeWarning,
+            stacklevel=3,
+        )
+        _WARNED_NONE_MODE = True
+
+    def _require_allowed_none_peer(self, addr: Address) -> None:
+        if not self._is_allowed_none_peer(addr):
+            raise RuntimeError("SecurityMode.NONE is restricted to loopback unless allow_insecure_remote=True")
+
+    def _is_allowed_none_peer(self, addr: Address) -> bool:
+        if self.security_mode != SecurityMode.NONE or self.allow_insecure_remote:
+            return True
+        host, _port = addr
+        if host == "localhost":
+            return True
+        try:
+            parsed = ip_address(host)
+        except ValueError:
+            return True
+        return parsed.is_loopback or parsed.is_unspecified
+
+    def _accept_incoming_packet(self, packet: Packet, addr: Address) -> bool:
+        if not self._is_allowed_none_peer(addr):
+            self._debug_loss(f"insecure-peer-blocked addr={addr} action=drop")
+            return False
+        if not self._peer_addr_bound:
+            self.peer = addr
+            self._peer_addr_bound = True
+        elif addr != self.peer:
+            self._debug_loss(f"peer-mismatch expected={self.peer} got={addr} action=drop")
+            return False
+
+        if self.peer_connection_id is None:
+            self.peer_connection_id = packet.connection_id
+            return True
+
+        if packet.connection_id != self.peer_connection_id:
+            self._debug_loss(
+                "connection-id-mismatch "
+                f"expected={self.peer_connection_id} "
+                f"got={packet.connection_id} "
+                "action=drop"
+            )
+            return False
+        return True
+
+    def _handle_data(self, packet: Packet, addr: Address) -> bool:
+        if not self._accept_data_sequence(packet, addr):
+            return False
+
         self.received_data_priorities[packet.seq] = packet.priority
         fec_add_count = self._record_received_fec_data(packet, emit_debug=False)
         now = now_ms_epoch()
         if packet.is_expired(now):
-            return
+            self._debug_loss(f"expired-data seq={packet.seq} action=drop")
+            return False
 
         self.nack_limiter.clear(packet.seq)
         if packet.seq in self.nacked_data_seqs:
@@ -212,16 +366,20 @@ class ARQPConnection:
             self._send_data_ack(packet.seq, addr)
 
         if not self._is_nack_recovery_target(packet.priority):
-            return
+            return True
 
         missing = self.data_recv_window.mark_received(packet.seq)
         missing = self._filter_nackable_missing(missing, packet)
         if missing:
-            key = self.fec_group_key(packet) if packet.fec_group_id > 0 else None
+            key: FECGroupKey | None = None
             if packet.fec_group_id > 0:
-                missing = self._infer_fec_missing_seqs(key, missing)
-                self.pending_fec_missing[key].extend(seq for seq in missing if seq not in self.pending_fec_missing[key])
-                missing = self.pending_fec_missing[key]
+                fec_key = self.fec_group_key(packet)
+                missing = self._infer_fec_missing_seqs(fec_key, missing)
+                self.pending_fec_missing[fec_key].extend(
+                    seq for seq in missing if seq not in self.pending_fec_missing[fec_key]
+                )
+                missing = self.pending_fec_missing[fec_key]
+                key = fec_key
             new_missing = [
                 seq
                 for seq in missing
@@ -235,52 +393,106 @@ class ARQPConnection:
         if fec_add_count is not None:
             self._debug_received_fec_add(packet, fec_add_count)
         self._try_fec_recovery(self.fec_group_key(packet))
+        return True
 
-    def _handle_ack(self, packet: Packet, addr: Address | None = None) -> None:
-        self._record_control_packet(packet)
+    def _accept_data_sequence(self, packet: Packet, addr: Address) -> bool:
+        if packet.seq in self.seen_data_seqs or packet.seq in self.recovered_data_seqs:
+            self._debug_loss(f"duplicate-data seq={packet.seq} action=drop")
+            if packet.priority == Priority.R3_CRITICAL or packet.seq in self.recovered_data_seqs:
+                self._send_data_ack(packet.seq, addr, force=True)
+            return False
+        if self.highest_data_seq > REPLAY_WINDOW_SIZE and packet.seq <= self.highest_data_seq - REPLAY_WINDOW_SIZE:
+            self._debug_loss(
+                f"replay-stale type=DATA seq={packet.seq} highest={self.highest_data_seq} action=drop"
+            )
+            return False
+        self._remember_data_seq(packet.seq)
+        if packet.seq > self.highest_data_seq:
+            self.highest_data_seq = packet.seq
+        return True
+
+    def _remember_data_seq(self, seq: int) -> None:
+        self.seen_data_seqs.add(seq)
+        self._seen_data_seq_order.append(seq)
+        while len(self._seen_data_seq_order) > REPLAY_WINDOW_SIZE:
+            old_seq = self._seen_data_seq_order.popleft()
+            self.seen_data_seqs.discard(old_seq)
+
+    def _handle_ack(self, packet: Packet, addr: Address | None = None) -> bool:
+        if not self._record_control_packet(packet):
+            return False
         ack_seq = self._decode_ack_payload(packet.payload)
         if ack_seq is None:
-            return
+            return True
         old = self.sent_cache.pop(ack_seq, None)
         if old:
             self.metrics.on_rtt_sample(now_ms_epoch() - old.sent_at_ms)
+        return True
 
-    def _handle_nack(self, packet: Packet, addr: Address) -> None:
-        self._record_control_packet(packet)
+    def _handle_nack(self, packet: Packet, addr: Address) -> bool:
+        if not self._record_control_packet(packet):
+            return False
         ranges = self._decode_nack_ranges(packet.payload)
         if ranges is None:
-            return
+            return True
         for seq in self._iter_nack_ranges(ranges):
             old = self.sent_cache.get(seq)
             if old and not old.is_expired():
                 self.metrics.metrics.retransmitted_packets += 1
                 old.sent_at_ms = now_ms_epoch()
                 self._send_packet(old, addr)
+        return True
 
-    def _handle_fec(self, packet: Packet, addr: Address) -> None:
-        self._record_control_packet(packet)
+    def _handle_fec(self, packet: Packet, addr: Address) -> bool:
+        if not self._record_control_packet(packet):
+            return False
         if packet.fec_group_id <= 0:
-            return
+            return True
         key = self.fec_group_key(packet)
         self.received_fec[key].append(packet)
         self._queue_missing_from_fec_metadata(key, packet, addr)
         self._try_fec_recovery(key)
+        return True
 
-    def _handle_hello(self, packet: Packet, addr: Address) -> None:
-        self._record_control_packet(packet)
-        return
+    def _handle_hello(self, packet: Packet, addr: Address) -> bool:
+        if not self._record_control_packet(packet):
+            return False
+        hello = self._decode_hello_payload(packet.payload)
+        if hello is None:
+            self._debug_loss("hello-invalid action=drop")
+            return False
+        version, mode, direction_id = hello
+        if version != VERSION:
+            self._debug_loss(f"hello-version-mismatch expected={VERSION} got={version} action=drop")
+            return False
+        if mode != self.security_mode:
+            self._debug_loss(f"hello-security-mismatch expected={self.security_mode.name} got={mode.name} action=drop")
+            return False
+        if direction_id != self.rx_direction_id:
+            self._debug_loss(
+                f"hello-direction-mismatch expected={self.rx_direction_id} got={direction_id} action=drop"
+            )
+            return False
+        self.peer_hello = {
+            "version": version,
+            "security_mode": mode,
+            "direction_id": direction_id,
+        }
+        self.handshake_complete = True
+        if not self.hello_sent:
+            self.send_hello(addr)
+        return True
 
-    def _handle_close(self, packet: Packet, addr: Address) -> None:
-        self._record_control_packet(packet)
-        return
+    def _handle_close(self, packet: Packet, addr: Address) -> bool:
+        return self._record_control_packet(packet)
 
     def _send_ack(self, seq: int, addr: Address) -> None:
         payload = self._encode_ack_payload(seq)
         packet = Packet(PacketType.ACK, Priority.R3_CRITICAL, self.connection_id, self._allocate_control_seq(), payload)
         self._send_packet(packet, addr)
 
-    def _send_data_ack(self, seq: int, addr: Address) -> None:
-        if seq in self.acked_data_seqs:
+    def _send_data_ack(self, seq: int, addr: Address, force: bool = False) -> None:
+        if not force and seq in self.acked_data_seqs:
             return
         self.acked_data_seqs.add(seq)
         self._send_ack(seq, addr)
@@ -464,6 +676,9 @@ class ARQPConnection:
         )
         self.recovered_data_seqs.add(seq)
         self.received_data_priorities[seq] = key.priority
+        self._remember_data_seq(seq)
+        if seq > self.highest_data_seq:
+            self.highest_data_seq = seq
         self.data_recv_window.received.add(seq)
         self._record_received_fec_data(packet)
         self._send_data_ack(seq, self.peer if self.peer is not None else ("0.0.0.0", 0))
@@ -519,12 +734,85 @@ class ARQPConnection:
         if self.pending_nacks.pop(seq, None) is not None:
             self._debug_loss(f"nack-cancel missing_seq={seq} reason={reason}")
 
+    def _cleanup_state(self, now_ms: int | None = None) -> None:
+        now = now_ms if now_ms is not None else now_ms_epoch()
+        ttl = self.state_ttl_ms
+
+        expired_sent = [
+            seq
+            for seq, packet in self.sent_cache.items()
+            if packet.is_expired(now) or self._is_state_entry_stale(packet.sent_at_ms, now, ttl)
+        ]
+        for seq in expired_sent:
+            self.sent_cache.pop(seq, None)
+        if len(self.sent_cache) > MAX_SENT_CACHE_SIZE:
+            overflow = len(self.sent_cache) - MAX_SENT_CACHE_SIZE
+            oldest = sorted(
+                self.sent_cache,
+                key=lambda seq: (self.sent_cache[seq].sent_at_ms, seq),
+            )[:overflow]
+            for seq in oldest:
+                self.sent_cache.pop(seq, None)
+
+        for seq, pending in list(self.pending_nacks.items()):
+            if now - pending.created_at_ms > ttl:
+                self.pending_nacks.pop(seq, None)
+
+        self._cleanup_packet_groups(self.received_fec, now, ttl)
+        self._cleanup_packet_groups(self.received_fec_data, now, ttl)
+        live_fec_keys = set(self.received_fec) | set(self.received_fec_data)
+        for key in list(self.pending_fec_missing):
+            if key not in live_fec_keys:
+                self.pending_fec_missing.pop(key, None)
+
+        stale_cutoff = self.highest_data_seq - REPLAY_WINDOW_SIZE
+        if stale_cutoff > 0:
+            self.received_data_priorities = {
+                seq: priority
+                for seq, priority in self.received_data_priorities.items()
+                if seq > stale_cutoff
+            }
+            self.acked_data_seqs = {seq for seq in self.acked_data_seqs if seq > stale_cutoff}
+            self.nacked_data_seqs = {seq for seq in self.nacked_data_seqs if seq > stale_cutoff}
+            self.recovered_data_seqs = {seq for seq in self.recovered_data_seqs if seq > stale_cutoff}
+            self.recovered_payloads = {
+                seq: payload
+                for seq, payload in self.recovered_payloads.items()
+                if seq > stale_cutoff
+            }
+
+    def _cleanup_packet_groups(
+        self,
+        groups: dict[FECGroupKey, list[Packet]],
+        now_ms: int,
+        ttl_ms: int,
+    ) -> None:
+        for key, packets in list(groups.items()):
+            if not packets:
+                groups.pop(key, None)
+                continue
+            newest_sent_at = max((packet.sent_at_ms for packet in packets), default=0)
+            if self._is_state_entry_stale(newest_sent_at, now_ms, ttl_ms):
+                groups.pop(key, None)
+
+    @staticmethod
+    def _is_state_entry_stale(sent_at_ms: int, now_ms: int, ttl_ms: int) -> bool:
+        return sent_at_ms > 0 and now_ms - sent_at_ms > ttl_ms
+
     def _fec_wait_ms(self) -> int:
         return max(20, int(self.metrics.metrics.smoothed_rtt_ms * 0.5))
 
-    def _record_control_packet(self, packet: Packet) -> None:
+    def _record_control_packet(self, packet: Packet) -> bool:
+        if packet.seq in self.control_received:
+            self._debug_loss(f"control-replay type={packet.packet_type.name} seq={packet.seq} action=drop")
+            return False
         self.control_received.add(packet.seq)
+        self._control_seq_order.append(packet.seq)
+        while len(self._control_seq_order) > REPLAY_WINDOW_SIZE:
+            old_seq = self._control_seq_order.popleft()
+            self.control_received.discard(old_seq)
         self._debug_loss(f"loss-skip-control type={packet.packet_type.name} seq={packet.seq}")
+        return True
 
     def _debug_loss(self, message: str) -> None:
         if self.fec_debug_side is not None:
@@ -621,9 +909,13 @@ class ARQPConnection:
         if len(payload) % struct.calcsize(NACK_RANGE_FORMAT) != 0:
             return None
         ranges: list[NackRange] = []
+        expanded_count = 0
         try:
             for offset in range(0, len(payload), struct.calcsize(NACK_RANGE_FORMAT)):
                 start, end = struct.unpack(NACK_RANGE_FORMAT, payload[offset:offset + struct.calcsize(NACK_RANGE_FORMAT)])
+                expanded_count += end - start + 1
+                if expanded_count > MAX_NACK_EXPANDED_SEQS:
+                    return None
                 ranges.append(NackRange(start, end))
         except (ValueError, struct.error):
             return None

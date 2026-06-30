@@ -4,7 +4,6 @@ import argparse
 import csv
 from pathlib import Path
 
-
 RESULTS_START = "<!-- arqp-results:start -->"
 RESULTS_END = "<!-- arqp-results:end -->"
 RESULTS_START_KO = "<!-- arqp-results-ko:start -->"

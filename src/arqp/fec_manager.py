@@ -17,7 +17,6 @@ from .fec import (
 from .packet import Packet, now_ms_epoch
 from .types import NetworkMetrics
 
-
 R1_FEC_LOSS_THRESHOLD = 0.05
 FEC_SAFETY_FACTOR = 1.5
 MAX_FEC_OVERHEAD = 0.25
@@ -205,7 +204,7 @@ class FECGroupManager:
             return None
 
         recovered_by_index: dict[int, bytes] = {}
-        for missing_index, payload in zip(missing_indexes, recovered_chunks):
+        for missing_index, payload in zip(missing_indexes, recovered_chunks, strict=True):
             if lengths is not None:
                 payload = payload[: lengths[missing_index]]
             recovered_by_index[missing_index] = payload

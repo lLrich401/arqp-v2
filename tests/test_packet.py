@@ -1,11 +1,11 @@
 import pytest
 
-from arqp import Packet, PacketType, Priority, encode_packet, decode_packet
+from arqp import Packet, PacketType, Priority, decode_packet, encode_packet
 
 
 def test_packet_roundtrip():
     key = b"test-key"
-    p = Packet(PacketType.DATA, Priority.R2_PROTECTED, 123, 1, b"hello", deadline_ms=300)
+    p = Packet(PacketType.DATA, Priority.R2_PROTECTED, 123, 1, b"hello", deadline_ms=300, sent_at_ms=123456789)
     raw = encode_packet(p, key)
     out = decode_packet(raw, key)
     assert out.packet_type == PacketType.DATA
@@ -13,6 +13,8 @@ def test_packet_roundtrip():
     assert out.connection_id == 123
     assert out.seq == 1
     assert out.payload == b"hello"
+    assert out.deadline_ms == 300
+    assert out.sent_at_ms == 123456789
 
 
 def test_encode_rejects_payload_too_large_for_wire_header():
@@ -28,6 +30,14 @@ def test_encode_rejects_out_of_range_sequence_number():
     p = Packet(PacketType.DATA, Priority.R2_PROTECTED, 123, -1, b"hello")
 
     with pytest.raises(ValueError, match="seq"):
+        encode_packet(p, key)
+
+
+def test_encode_rejects_out_of_range_sent_timestamp():
+    key = b"test-key"
+    p = Packet(PacketType.DATA, Priority.R2_PROTECTED, 123, 1, b"hello", sent_at_ms=-1)
+
+    with pytest.raises(ValueError, match="sent_at_ms"):
         encode_packet(p, key)
 
 

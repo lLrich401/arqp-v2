@@ -23,6 +23,13 @@ class MetricsTracker:
             self.metrics.payload_bytes += payload_len
             self.metrics.overhead_bytes += overhead_len
 
+    def on_wire_received(self, packet_type: PacketType | None = None) -> None:
+        self.metrics.wire_received_packets += 1
+        if packet_type == PacketType.DATA:
+            self.metrics.wire_received_data_packets += 1
+        elif packet_type is not None:
+            self.metrics.wire_received_control_packets += 1
+
     def on_received(self, packet_type: PacketType | None = None) -> None:
         self.metrics.received_packets += 1
         if packet_type == PacketType.DATA:
@@ -34,6 +41,13 @@ class MetricsTracker:
             self._recompute_loss_rates()
         elif packet_type is not None:
             self.metrics.received_control_packets += 1
+
+    def on_dropped(self, packet_type: PacketType | None = None) -> None:
+        self.metrics.dropped_packets += 1
+        if packet_type == PacketType.DATA:
+            self.metrics.dropped_data_packets += 1
+        elif packet_type is not None:
+            self.metrics.dropped_control_packets += 1
 
     def on_auth_failed(self) -> None:
         self.metrics.auth_failed_packets += 1
