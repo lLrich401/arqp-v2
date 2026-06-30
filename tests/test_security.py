@@ -11,6 +11,7 @@ from arqp.security import (
     build_nonce,
     decrypt_payload,
     encrypt_payload,
+    load_shared_key,
 )
 
 KEY = b"k" * 32
@@ -121,3 +122,16 @@ def test_aead_decode_requires_sender_direction_id(monkeypatch):
     assert decoded.payload == packet.payload
     with pytest.raises(InvalidTag):
         receiver.decode_incoming_packet(raw, SERVER_TO_CLIENT)
+
+
+def test_missing_aead_shared_key_prints_strong_warning(monkeypatch, capsys):
+    import arqp.security as security_module
+
+    monkeypatch.delenv("ARQP_SHARED_KEY", raising=False)
+    security_module._WARNED_DEFAULT_KEY = False
+
+    load_shared_key()
+
+    err = capsys.readouterr().err
+    assert "SECURITY WARNING" in err
+    assert "not safe for production" in err

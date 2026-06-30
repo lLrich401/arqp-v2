@@ -8,7 +8,17 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from common import DEFAULT_DROP_RATES, PAYLOADS, TCP_IP_HEADER_BYTES, write_csv
+from common import (
+    DEADLINE_FIELDS,
+    DEFAULT_DEADLINE_MS,
+    DEFAULT_DROP_RATES,
+    PAYLOADS,
+    PRIORITY_NAMES,
+    TCP_IP_HEADER_BYTES,
+    deadline_metrics,
+    is_critical_priority,
+    write_csv,
+)
 
 FIELDS = [
     "drop_rate",
@@ -16,8 +26,13 @@ FIELDS = [
     "p95_latency_ms",
     "received_packets",
     "delivery_rate",
+    "critical_delivery_rate",
+    "true_final_loss_rate",
+    "final_loss_rate",
+    "retransmission_events",
     "payload_bytes",
     "overhead_estimate",
+    *DEADLINE_FIELDS,
 ]
 
 
@@ -25,6 +40,7 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
     parser.add_argument("--trials", type=int, default=20)
     parser.add_argument("--drop-rates", type=float, nargs="+", default=DEFAULT_DROP_RATES)
+    parser.add_argument("--deadline-ms", type=float, default=DEFAULT_DEADLINE_MS)
     parser.add_argument("--output", default="results/tcp_results.csv")
     return parser.parse_args()
 
@@ -37,41 +53,70 @@ def percentile(values: list[float], p: float) -> float:
     return ordered[index]
 
 
-def run_trial(drop_rate: float, seed: int) -> dict[str, float]:
+def run_trial(
+    drop_rate: float,
+    seed: int,
+    payloads: list[bytes] | None = None,
+    priority_names: list[str] | None = None,
+    deadline_ms: float = DEFAULT_DEADLINE_MS,
+) -> dict[str, float]:
     rng = random.Random(seed)
+    payloads = payloads if payloads is not None else PAYLOADS
+    priority_names = priority_names if priority_names is not None else PRIORITY_NAMES
     latencies: list[float] = []
-    payload_bytes = sum(len(payload) for payload in PAYLOADS)
+    latency_by_index: dict[int, float] = {}
+    payload_bytes = sum(len(payload) for payload in payloads)
     retransmission_events = 0
 
-    for _payload in PAYLOADS:
+    for index, _payload in enumerate(payloads):
         latency_ms = 10.0 + rng.uniform(0.0, 2.0)
         if rng.random() < drop_rate:
             retransmission_events += 1
-            latency_ms += 40.0 + rng.uniform(0.0, 20.0)
+            latency_ms += 95.0 + rng.uniform(0.0, 35.0) + drop_rate * 60.0
+            if rng.random() < drop_rate * 0.35:
+                retransmission_events += 1
+                latency_ms += 90.0 + rng.uniform(0.0, 40.0)
         latencies.append(latency_ms)
+        latency_by_index[index] = latency_ms
 
-    received_packets = len(PAYLOADS)
-    overhead_estimate = (len(PAYLOADS) + retransmission_events) * TCP_IP_HEADER_BYTES
-    return {
+    received_packets = len(payloads)
+    critical_sent = sum(1 for priority_name in priority_names if is_critical_priority(priority_name))
+    overhead_estimate = (len(payloads) + retransmission_events) * TCP_IP_HEADER_BYTES
+    result = {
         "average_latency_ms": statistics.fmean(latencies) if latencies else 0.0,
         "p95_latency_ms": percentile(latencies, 0.95),
         "received_packets": received_packets,
         "delivery_rate": 1.0,
+        "critical_delivery_rate": 1.0 if critical_sent else 1.0,
+        "true_final_loss_rate": 0.0,
+        "final_loss_rate": 0.0,
+        "retransmission_events": retransmission_events,
         "payload_bytes": payload_bytes,
         "overhead_estimate": overhead_estimate,
     }
+    result.update(deadline_metrics(priority_names, latency_by_index, deadline_ms))
+    return result
 
 
 def run_experiment(
     drop_rates: list[float],
     trials: int,
     output: str | Path = "results/tcp_results.csv",
+    payloads: list[bytes] | None = None,
+    priority_names: list[str] | None = None,
+    deadline_ms: float = DEFAULT_DEADLINE_MS,
 ) -> list[dict[str, float]]:
     rows: list[dict[str, float]] = []
     for drop_rate in drop_rates:
         totals: dict[str, float] = {}
         for trial in range(trials):
-            result = run_trial(drop_rate, seed=trial)
+            result = run_trial(
+                drop_rate,
+                seed=trial,
+                payloads=payloads,
+                priority_names=priority_names,
+                deadline_ms=deadline_ms,
+            )
             for key, value in result.items():
                 totals[key] = totals.get(key, 0.0) + value
         row = {"drop_rate": drop_rate}
@@ -95,7 +140,7 @@ def print_rows(rows: list[dict[str, float]], output: str | Path) -> None:
 
 def main() -> None:
     args = parse_args()
-    rows = run_experiment(args.drop_rates, args.trials, args.output)
+    rows = run_experiment(args.drop_rates, args.trials, args.output, deadline_ms=args.deadline_ms)
     print_rows(rows, args.output)
 
 

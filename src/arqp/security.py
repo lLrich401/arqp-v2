@@ -37,7 +37,11 @@ def load_shared_key() -> bytes:
 
     global _WARNED_DEFAULT_KEY
     if not _WARNED_DEFAULT_KEY:
-        print("warning: ARQP_SHARED_KEY is not set; using development AEAD key", file=sys.stderr)
+        print(
+            "SECURITY WARNING: ARQP_SHARED_KEY is not set; using a public development AEAD key. "
+            "This is only for local demos/tests and is not safe for production or shared networks.",
+            file=sys.stderr,
+        )
         _WARNED_DEFAULT_KEY = True
     return _DEFAULT_AEAD_KEY
 

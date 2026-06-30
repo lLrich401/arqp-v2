@@ -47,6 +47,9 @@ def test_loss_experiment_reports_data_and_control_counters():
     assert row["received_control_packets"] > 0
     assert row["average_delivery_latency_ms"] > 0
     assert row["p95_delivery_latency_ms"] >= row["average_delivery_latency_ms"]
+    assert row["deadline_success_count"] == row["expected_data_packets"]
+    assert row["deadline_miss_count"] == 0
+    assert row["critical_deadline_success_rate"] == 1.0
 
 
 def test_loss_experiment_aead_runs_with_shared_key(monkeypatch):
@@ -94,6 +97,35 @@ def test_arqp_experiment_nack_fallback_beats_udp_baseline_at_moderate_loss():
     udp_avg = sum(row["true_final_loss_rate"] for row in udp_rows) / len(udp_rows)
 
     assert arqp_avg < udp_avg * 0.75
+
+
+def test_recovery_metrics_are_exposed():
+    run_trial = load_run_trial()
+    rows = [run_trial(0.3, SecurityMode.HMAC, seed=seed) for seed in range(20)]
+
+    attempts = sum(row["recovery_attempt_count"] for row in rows)
+    successes = sum(row["recovery_success_count"] for row in rows)
+
+    assert attempts > 0
+    assert successes >= 0
+    assert all(0.0 <= row["recovery_success_rate"] <= 1.0 for row in rows)
+    assert all("recovered_critical_packets" in row for row in rows)
+    assert all("recovered_normal_packets" in row for row in rows)
+
+
+def test_tcp_baseline_models_deadline_misses_under_loss():
+    tcp_module = load_module("tcp_baseline.py")
+    low = [tcp_module.run_trial(0.0, seed=seed) for seed in range(20)]
+    high = [tcp_module.run_trial(0.6, seed=seed) for seed in range(20)]
+
+    low_miss = sum(row["deadline_miss_rate"] for row in low) / len(low)
+    high_miss = sum(row["deadline_miss_rate"] for row in high) / len(high)
+    low_latency = sum(row["average_latency_ms"] for row in low) / len(low)
+    high_latency = sum(row["average_latency_ms"] for row in high) / len(high)
+
+    assert all(row["delivery_rate"] == 1.0 for row in high)
+    assert high_miss > low_miss
+    assert high_latency > low_latency
 
 
 def test_burst_loss_model_is_deterministic_and_can_drop_runs():

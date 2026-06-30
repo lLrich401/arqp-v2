@@ -15,7 +15,7 @@ ARQP-v2는 프로토타입입니다. 실제 네트워크 배포용 라이브러�
 * NACK 재전송과 FEC를 함께 사용해 UDP보다 최종 손실을 줄일 수 있는가
 * 보호 비용이 오버헤드와 지연으로 얼마나 나타나는가
 
-현재 실험 결과에서는 `drop_rate=0.30` random loss 조건에서 ARQP-v2 최종 손실률이 `0.1050`, UDP 최종 손실률이 `0.3225`로 측정됩니다. 동일 조건에서 중요 데이터 전달률은 ARQP-v2 `0.9700`, UDP `0.6600`입니다.
+현재 실험 결과의 정확한 수치는 `results/summary.csv`에서 생성된 표를 기준으로 확인합니다.
 
 ## 문제
 
@@ -165,13 +165,13 @@ nonce는 각 암호화 호출마다 생성되며 sequence number와 프로세스
 기본 random loss 실험:
 
 ```bash
-python experiments/run_all_experiments.py --security hmac --trials 50 --drop-rates 0.0 0.05 0.1 0.2 0.3 --loss-model random
+python experiments/run_all_experiments.py --security aead --trials 300 --deadline-ms 100 --drop-rates 0.0 0.05 0.1 0.2 0.3 0.4 0.5 0.6 0.7 0.8 --results-dir results
 ```
 
 burst loss 실험:
 
 ```bash
-python experiments/run_all_experiments.py --security hmac --trials 50 --drop-rates 0.0 0.05 0.1 0.2 0.3 --loss-model burst --results-dir results/burst
+python experiments/run_all_experiments.py --security hmac --trials 300 --deadline-ms 100 --drop-rates 0.0 0.05 0.1 0.2 0.3 0.4 0.5 0.6 0.7 0.8 --loss-model burst --results-dir results/burst
 ```
 
 traffic mix 실험:
@@ -190,7 +190,7 @@ python experiments/update_readme_results.py --readme README.ko.md --summary resu
 그래프 생성:
 
 ```bash
-python experiments/plot_results.py
+python experiments/plot_results.py --results-dir results
 ```
 
 생성되는 주요 결과 파일:
@@ -205,8 +205,12 @@ results/traffic_mix_results.csv
 results/final_loss_rate.png
 results/true_final_loss_rate.png
 results/critical_delivery_rate.png
+results/deadline_miss_rate.png
+results/critical_deadline_success_rate.png
+results/recovery_success_rate.png
 results/overhead_ratio.png
 results/recovery_success.png
+results/presentation_summary.png
 ```
 
 ## 실험 요약
@@ -214,26 +218,31 @@ results/recovery_success.png
 아래 표는 다음 명령으로 생성한 `results/summary.csv` 기준입니다.
 
 ```bash
-python experiments/run_all_experiments.py --security hmac --trials 50 --drop-rates 0.0 0.05 0.1 0.2 0.3 --loss-model random
+python experiments/run_all_experiments.py --security aead --trials 300 --deadline-ms 100 --drop-rates 0.0 0.05 0.1 0.2 0.3 0.4 0.5 0.6 0.7 0.8 --results-dir results
 ```
 
 <!-- arqp-results-ko:start -->
 | drop_rate | ARQP-v2 최종 손실 | UDP 최종 손실 | ARQP-v2 중요 데이터 전달률 | UDP 중요 데이터 전달률 | ARQP-v2 오버헤드 비율 |
 | --------: | -----------------: | -------------: | ------------------------: | --------------------: | ---------------------: |
 | 0.00 | 0.0000 | 0.0000 | 1.0000 | 1.0000 | 0.7645 |
-| 0.05 | 0.0100 | 0.0550 | 1.0000 | 0.9300 | 0.7844 |
-| 0.10 | 0.0200 | 0.1025 | 0.9900 | 0.8750 | 0.7892 |
-| 0.20 | 0.0775 | 0.2175 | 0.9900 | 0.7650 | 0.8154 |
-| 0.30 | 0.1075 | 0.3225 | 0.9650 | 0.6600 | 0.8243 |
+| 0.05 | 0.0092 | 0.0521 | 0.9958 | 0.9358 | 0.7839 |
+| 0.10 | 0.0233 | 0.0996 | 0.9867 | 0.8900 | 0.7887 |
+| 0.20 | 0.0542 | 0.1929 | 0.9942 | 0.8025 | 0.8114 |
+| 0.30 | 0.1000 | 0.2942 | 0.9808 | 0.7125 | 0.8204 |
+| 0.40 | 0.1663 | 0.3917 | 0.9600 | 0.6175 | 0.8282 |
+| 0.50 | 0.2504 | 0.4950 | 0.9017 | 0.5092 | 0.8341 |
+| 0.60 | 0.3550 | 0.6017 | 0.8142 | 0.3958 | 0.8380 |
+| 0.70 | 0.4892 | 0.7008 | 0.6792 | 0.3025 | 0.8410 |
+| 0.80 | 0.6517 | 0.8058 | 0.4892 | 0.1992 | 0.8446 |
 <!-- arqp-results-ko:end -->
 
 ## 결과 해석
 
-`drop_rate=0.30`에서 ARQP-v2는 UDP보다 최종 손실률을 크게 낮춥니다. UDP는 손실된 DATA를 복구하지 않기 때문에 최종 손실률이 `0.3225`까지 올라가지만, ARQP-v2는 FEC와 NACK fallback으로 `0.1050`까지 줄입니다.
+위 표는 `results/summary.csv`에서 자동 생성된 값을 기준으로 합니다. 정확한 수치는 CSV와 표를 기준으로 확인합니다.
 
-중요 데이터 전달률 차이도 큽니다. 같은 조건에서 ARQP-v2는 `0.9700`, UDP는 `0.6600`입니다. 이 지표가 UDP와의 핵심 비교 지점입니다.
+중요 데이터 전달률과 deadline miss rate는 UDP/TCP-like baseline과 비교하는 핵심 지표입니다.
 
-비용은 오버헤드와 지연에 나타납니다. ARQP-v2는 ACK/NACK, FEC repair, 재전송 때문에 UDP보다 오버헤드가 높습니다. random loss 결과에서 `drop_rate=0.30`의 ARQP-v2 오버헤드 비율은 `0.8047`, UDP는 `0.6627`입니다. 평균 전달 지연은 ARQP-v2 `10.40ms`, UDP `6.56ms`로 측정됩니다.
+비용은 오버헤드와 지연에 나타납니다. ARQP-v2는 ACK/NACK, FEC repair, 재전송 때문에 UDP보다 오버헤드가 높습니다. 정확한 수치는 `results/summary.csv`와 생성된 그래프를 기준으로 확인합니다.
 
 따라서 ARQP-v2는 "모든 패킷을 가장 빠르게 보내는" 설계가 아니라 "중요한 패킷의 최종 전달률을 UDP보다 확실히 높이는" 설계입니다.
 
@@ -244,7 +253,11 @@ python experiments/run_all_experiments.py --security hmac --trials 50 --drop-rat
 * `results/final_loss_rate.png`
 * `results/true_final_loss_rate.png`
 * `results/critical_delivery_rate.png`
+* `results/deadline_miss_rate.png`
+* `results/critical_deadline_success_rate.png`
+* `results/recovery_success_rate.png`
 * `results/overhead_ratio.png`
+* `results/presentation_summary.png`
 * `results/recovery_success.png`
 
 ## 제한 사항
@@ -290,7 +303,7 @@ pytest
 현재 기대 결과:
 
 ```text
-94 passed
+97 passed
 ```
 
 ## 재현 체크리스트

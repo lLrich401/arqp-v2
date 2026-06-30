@@ -27,15 +27,94 @@ PRIORITY_NAMES = [
     "R1_FRESH",
 ]
 
-DEFAULT_DROP_RATES = [0.0, 0.05, 0.1, 0.2, 0.3]
+DEFAULT_DROP_RATES = [0.0, 0.05, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8]
+DEFAULT_DEADLINE_MS = 100
 UDP_IP_HEADER_BYTES = 28
 TCP_IP_HEADER_BYTES = 40
 LOSS_MODEL_RANDOM = "random"
 LOSS_MODEL_BURST = "burst"
+PRIORITY_DEADLINES_MS = {
+    "R0_DISPOSABLE": 80,
+    "R1_FRESH": 150,
+    "R2_PROTECTED": 300,
+    "R3_CRITICAL": 0,
+}
+
+DEADLINE_FIELDS = [
+    "deadline_success_count",
+    "deadline_miss_count",
+    "deadline_success_rate",
+    "deadline_miss_rate",
+    "critical_deadline_success_count",
+    "critical_deadline_miss_count",
+    "critical_deadline_success_rate",
+    "critical_deadline_miss_rate",
+]
+
+RECOVERY_FIELDS = [
+    "recovery_attempt_count",
+    "recovery_success_count",
+    "recovery_fail_count",
+    "recovery_success_rate",
+    "recovered_critical_packets",
+    "recovered_normal_packets",
+]
 
 
 def is_critical_priority(priority_name: str) -> bool:
     return priority_name in {"R2_PROTECTED", "R3_CRITICAL"}
+
+
+def effective_deadline_ms(priority_name: str, global_deadline_ms: float = DEFAULT_DEADLINE_MS) -> float:
+    priority_deadline = PRIORITY_DEADLINES_MS.get(priority_name, 0)
+    if priority_deadline > 0:
+        return min(float(global_deadline_ms), float(priority_deadline))
+    return float(global_deadline_ms)
+
+
+def deadline_metrics(
+    priority_names: list[str],
+    delivery_latency_ms_by_index: dict[int, float],
+    deadline_ms: float = DEFAULT_DEADLINE_MS,
+) -> dict[str, float]:
+    success_count = 0
+    miss_count = 0
+    critical_success_count = 0
+    critical_miss_count = 0
+    critical_count = 0
+
+    for index, priority_name in enumerate(priority_names):
+        is_critical = is_critical_priority(priority_name)
+        if is_critical:
+            critical_count += 1
+        latency_ms = delivery_latency_ms_by_index.get(index)
+        if latency_ms is None:
+            continue
+        arrived_on_time = latency_ms <= effective_deadline_ms(priority_name, deadline_ms)
+        if arrived_on_time:
+            success_count += 1
+            if is_critical:
+                critical_success_count += 1
+        else:
+            miss_count += 1
+            if is_critical:
+                critical_miss_count += 1
+
+    total_count = len(priority_names)
+    return {
+        "deadline_success_count": float(success_count),
+        "deadline_miss_count": float(miss_count),
+        "deadline_success_rate": success_count / total_count if total_count else 1.0,
+        "deadline_miss_rate": miss_count / total_count if total_count else 0.0,
+        "critical_deadline_success_count": float(critical_success_count),
+        "critical_deadline_miss_count": float(critical_miss_count),
+        "critical_deadline_success_rate": critical_success_count / critical_count if critical_count else 1.0,
+        "critical_deadline_miss_rate": critical_miss_count / critical_count if critical_count else 0.0,
+    }
+
+
+def recovery_success_rate(success_count: float, attempt_count: float) -> float:
+    return success_count / attempt_count if attempt_count > 0 else 0.0
 
 
 @dataclass(slots=True)

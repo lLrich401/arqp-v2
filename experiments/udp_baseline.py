@@ -7,6 +7,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from common import (
+    DEADLINE_FIELDS,
+    DEFAULT_DEADLINE_MS,
     DEFAULT_DROP_RATES,
     LOSS_MODEL_BURST,
     LOSS_MODEL_RANDOM,
@@ -14,6 +16,7 @@ from common import (
     PRIORITY_NAMES,
     UDP_IP_HEADER_BYTES,
     build_loss_model,
+    deadline_metrics,
     is_critical_priority,
     write_csv,
 )
@@ -37,6 +40,7 @@ FIELDS = [
     "payload_bytes",
     "overhead_bytes",
     "overhead_ratio",
+    *DEADLINE_FIELDS,
     "average_delivery_latency_ms",
     "p95_delivery_latency_ms",
 ]
@@ -48,6 +52,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--drop-rates", type=float, nargs="+", default=DEFAULT_DROP_RATES)
     parser.add_argument("--loss-model", choices=[LOSS_MODEL_RANDOM, LOSS_MODEL_BURST], default=LOSS_MODEL_RANDOM)
     parser.add_argument("--burst-length", type=int, default=3)
+    parser.add_argument("--deadline-ms", type=float, default=DEFAULT_DEADLINE_MS)
     parser.add_argument("--output", default="results/udp_results.csv")
     return parser.parse_args()
 
@@ -67,6 +72,7 @@ def run_trial(
     priority_names: list[str] | None = None,
     loss_model: str = LOSS_MODEL_RANDOM,
     burst_length: int = 3,
+    deadline_ms: float = DEFAULT_DEADLINE_MS,
 ) -> dict[str, float]:
     payloads = payloads if payloads is not None else PAYLOADS
     priority_names = priority_names if priority_names is not None else PRIORITY_NAMES
@@ -83,6 +89,7 @@ def run_trial(
     delivered_r3_packets = 0
 
     delivery_latencies: list[float] = []
+    delivery_latency_ms_by_index: dict[int, float] = {}
     for i, (_payload, priority_name) in enumerate(zip(payloads, priority_names, strict=True)):
         delivered = not loss.should_drop_data()
         is_critical = is_critical_priority(priority_name)
@@ -94,7 +101,9 @@ def run_trial(
             critical_sent += 1
         if delivered:
             received_packets += 1
-            delivery_latencies.append(10.0 - i * 1.0)
+            latency_ms = 10.0 - i * 1.0
+            delivery_latencies.append(latency_ms)
+            delivery_latency_ms_by_index[i] = latency_ms
             if is_critical:
                 critical_received += 1
             if priority_name == "R2_PROTECTED":
@@ -106,7 +115,7 @@ def run_trial(
     r2_delivery_rate = delivered_r2_packets / expected_r2_packets if expected_r2_packets else 1.0
     r3_delivery_rate = delivered_r3_packets / expected_r3_packets if expected_r3_packets else 1.0
     total_bytes = payload_bytes + overhead_bytes
-    return {
+    result = {
         "sent_packets": sent_packets,
         "received_packets": received_packets,
         "true_final_loss_rate": lost_packets / sent_packets if sent_packets else 0.0,
@@ -127,6 +136,8 @@ def run_trial(
         "average_delivery_latency_ms": sum(delivery_latencies) / len(delivery_latencies) if delivery_latencies else 0.0,
         "p95_delivery_latency_ms": percentile(delivery_latencies, 0.95),
     }
+    result.update(deadline_metrics(priority_names, delivery_latency_ms_by_index, deadline_ms))
+    return result
 
 
 def run_experiment(
@@ -137,6 +148,7 @@ def run_experiment(
     priority_names: list[str] | None = None,
     loss_model: str = LOSS_MODEL_RANDOM,
     burst_length: int = 3,
+    deadline_ms: float = DEFAULT_DEADLINE_MS,
 ) -> list[dict[str, float]]:
     rows: list[dict[str, float]] = []
     for drop_rate in drop_rates:
@@ -149,6 +161,7 @@ def run_experiment(
                 priority_names=priority_names,
                 loss_model=loss_model,
                 burst_length=burst_length,
+                deadline_ms=deadline_ms,
             )
             for key, value in result.items():
                 totals[key] = totals.get(key, 0.0) + value
@@ -180,6 +193,7 @@ def main() -> None:
         args.output,
         loss_model=args.loss_model,
         burst_length=args.burst_length,
+        deadline_ms=args.deadline_ms,
     )
     print_rows(rows, args.output)
 

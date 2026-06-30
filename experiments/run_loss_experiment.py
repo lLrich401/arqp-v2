@@ -10,13 +10,19 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from common import (
+    DEADLINE_FIELDS,
+    DEFAULT_DEADLINE_MS,
     DEFAULT_DROP_RATES,
     LOSS_MODEL_BURST,
     LOSS_MODEL_RANDOM,
     PAYLOADS,
     PRIORITY_NAMES,
+    RECOVERY_FIELDS,
     DataLossModel,
     build_loss_model,
+    deadline_metrics,
+    is_critical_priority,
+    recovery_success_rate,
     write_csv,
 )
 
@@ -136,6 +142,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--drop-rates", type=float, nargs="+", default=DEFAULT_DROP_RATES)
     parser.add_argument("--loss-model", choices=[LOSS_MODEL_RANDOM, LOSS_MODEL_BURST], default=LOSS_MODEL_RANDOM)
     parser.add_argument("--burst-length", type=int, default=3)
+    parser.add_argument("--deadline-ms", type=float, default=DEFAULT_DEADLINE_MS)
     parser.add_argument("--output", default="results/arqp_loss_experiment.csv")
     parser.add_argument("--verbose", action="store_true")
     return parser.parse_args()
@@ -158,6 +165,7 @@ def run_trial(
     priority_names: list[str] | None = None,
     loss_model: str = LOSS_MODEL_RANDOM,
     burst_length: int = 3,
+    deadline_ms: float = DEFAULT_DEADLINE_MS,
 ) -> dict[str, float]:
     payloads = payloads if payloads is not None else PAYLOADS
     priority_names = priority_names if priority_names is not None else PRIORITY_NAMES
@@ -177,10 +185,12 @@ def run_trial(
 
     priorities = [Priority[name] for name in priority_names]
     send_time_ms_by_seq: dict[int, float] = {}
+    index_by_seq: dict[int, int] = {}
 
     for i, payload in enumerate(payloads):
         seq = client.send_data(payload, priorities[i], tick=i)
         send_time_ms_by_seq[seq] = i * 1.0
+        index_by_seq[seq] = i
 
     expected_client_data = len(payloads)
     server.metrics.set_expected_data_packets(expected_client_data)
@@ -267,7 +277,24 @@ def run_trial(
     critical_sent = sum(1 for priority in priorities if priority in {Priority.R2_PROTECTED, Priority.R3_CRITICAL})
     critical_received = sum(1 for packet in delivered_data_packets if packet.priority in {Priority.R2_PROTECTED, Priority.R3_CRITICAL})
     latency_values = list(delivery_latency_ms_by_seq.values())
-    return {
+    delivery_latency_ms_by_index = {
+        index_by_seq[seq]: latency
+        for seq, latency in delivery_latency_ms_by_seq.items()
+        if seq in index_by_seq
+    }
+    recovered_critical_packets = 0
+    recovered_normal_packets = 0
+    for seq in server.recovered_data_seqs:
+        index = index_by_seq.get(seq)
+        if index is None:
+            continue
+        if is_critical_priority(priority_names[index]):
+            recovered_critical_packets += 1
+        else:
+            recovered_normal_packets += 1
+
+    recovery_attempt_count = float(metrics.detected_missing_data_count)
+    result = {
         "sent_packets": metrics.sent_packets + client.metrics.metrics.sent_packets,
         "received_packets": metrics.received_packets + client.metrics.metrics.received_packets,
         "wire_received_packets": metrics.wire_received_packets + client_metrics.wire_received_packets,
@@ -305,8 +332,12 @@ def run_trial(
         "final_loss_rate": true_final_loss_rate,
         "fec_packets": metrics.fec_packets + client.metrics.metrics.fec_packets,
         "retransmitted_packets": metrics.retransmitted_packets + client.metrics.metrics.retransmitted_packets,
+        "recovery_attempt_count": recovery_attempt_count,
         "recovery_success_count": metrics.recovery_success_count,
         "recovery_fail_count": metrics.recovery_fail_count,
+        "recovery_success_rate": recovery_success_rate(metrics.recovery_success_count, recovery_attempt_count),
+        "recovered_critical_packets": recovered_critical_packets,
+        "recovered_normal_packets": recovered_normal_packets,
         "overhead_bytes": total_overhead_bytes,
         "payload_bytes": total_payload_bytes,
         "overhead_ratio": total_overhead_bytes / total_bytes if total_bytes else 0.0,
@@ -315,6 +346,8 @@ def run_trial(
         "p95_delivery_latency_ms": percentile(latency_values, 0.95),
         "delivered_to_client": delivered_to_client,
     }
+    result.update(deadline_metrics(priority_names, delivery_latency_ms_by_index, deadline_ms))
+    return result
 
 
 FIELDS = [
@@ -354,12 +387,12 @@ FIELDS = [
     "final_loss_rate",
     "fec_packets",
     "retransmitted_packets",
-    "recovery_success_count",
-    "recovery_fail_count",
+    *RECOVERY_FIELDS,
     "overhead_bytes",
     "payload_bytes",
     "overhead_ratio",
     "critical_delivery_rate",
+    *DEADLINE_FIELDS,
     "average_delivery_latency_ms",
     "p95_delivery_latency_ms",
 ]
@@ -375,6 +408,7 @@ def run_experiment(
     priority_names: list[str] | None = None,
     loss_model: str = LOSS_MODEL_RANDOM,
     burst_length: int = 3,
+    deadline_ms: float = DEFAULT_DEADLINE_MS,
 ) -> list[dict[str, float]]:
     rows = []
     for drop_rate in drop_rates:
@@ -389,6 +423,7 @@ def run_experiment(
                 priority_names=priority_names,
                 loss_model=loss_model,
                 burst_length=burst_length,
+                deadline_ms=deadline_ms,
             )
             for key, value in result.items():
                 totals[key] = totals.get(key, 0.0) + value
@@ -425,6 +460,7 @@ def main() -> None:
         args.verbose,
         loss_model=args.loss_model,
         burst_length=args.burst_length,
+        deadline_ms=args.deadline_ms,
     )
     print_rows(rows, args.output)
 

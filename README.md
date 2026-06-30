@@ -231,7 +231,7 @@ For AEAD, set a shared key:
 $env:ARQP_SHARED_KEY="your-32-byte-or-derived-secret"
 ```
 
-If `ARQP_SHARED_KEY` is missing, examples use a development key and print a warning.
+If `ARQP_SHARED_KEY` is missing, examples use a public development key and print a strong warning. That fallback is only for local demos/tests and is not safe for production.
 
 ---
 
@@ -240,13 +240,13 @@ If `ARQP_SHARED_KEY` is missing, examples use a development key and print a warn
 Run ARQP-v2, UDP baseline, and TCP baseline experiments:
 
 ```powershell
-python experiments/run_all_experiments.py --security hmac --trials 50 --drop-rates 0.0 0.05 0.1 0.2 0.3 --loss-model random
+python experiments/run_all_experiments.py --security aead --trials 300 --deadline-ms 100 --drop-rates 0.0 0.05 0.1 0.2 0.3 0.4 0.5 0.6 0.7 0.8 --results-dir results
 ```
 
 Run the same experiment with a burst loss model:
 
 ```powershell
-python experiments/run_all_experiments.py --security hmac --trials 50 --drop-rates 0.0 0.05 0.1 0.2 0.3 --loss-model burst --results-dir results/burst
+python experiments/run_all_experiments.py --security hmac --trials 300 --deadline-ms 100 --drop-rates 0.0 0.05 0.1 0.2 0.3 0.4 0.5 0.6 0.7 0.8 --loss-model burst --results-dir results/burst
 ```
 
 Run traffic mix experiments with different `R2_PROTECTED` ratios:
@@ -276,7 +276,7 @@ results/traffic_mix_results.csv
 Generate graphs:
 
 ```powershell
-python experiments/plot_results.py
+python experiments/plot_results.py --results-dir results
 ```
 
 Generated graph files:
@@ -285,11 +285,15 @@ Generated graph files:
 results/final_loss_rate.png
 results/true_final_loss_rate.png
 results/critical_delivery_rate.png
+results/deadline_miss_rate.png
+results/critical_deadline_success_rate.png
+results/recovery_success_rate.png
 results/overhead_ratio.png
 results/recovery_success.png
+results/presentation_summary.png
 ```
 
-If these files are missing, run `run_all_experiments.py` first and then run `plot_results.py`.
+If these files are missing, run `run_all_experiments.py` first and then run `plot_results.py --results-dir results`.
 
 ---
 
@@ -298,22 +302,27 @@ If these files are missing, run `run_all_experiments.py` first and then run `plo
 The following result was produced with:
 
 ```powershell
-python experiments/run_all_experiments.py --security hmac --trials 50 --drop-rates 0.0 0.05 0.1 0.2 0.3 --loss-model random
+python experiments/run_all_experiments.py --security aead --trials 300 --deadline-ms 100 --drop-rates 0.0 0.05 0.1 0.2 0.3 0.4 0.5 0.6 0.7 0.8 --results-dir results
 ```
 
 <!-- arqp-results:start -->
 | drop_rate | ARQP-v2 final loss | UDP final loss | ARQP-v2 critical delivery | UDP critical delivery | ARQP-v2 overhead ratio |
 | --------: | -----------------: | -------------: | ------------------------: | --------------------: | ---------------------: |
 | 0.00 | 0.0000 | 0.0000 | 1.0000 | 1.0000 | 0.7645 |
-| 0.05 | 0.0100 | 0.0550 | 1.0000 | 0.9300 | 0.7844 |
-| 0.10 | 0.0200 | 0.1025 | 0.9900 | 0.8750 | 0.7892 |
-| 0.20 | 0.0775 | 0.2175 | 0.9900 | 0.7650 | 0.8154 |
-| 0.30 | 0.1075 | 0.3225 | 0.9650 | 0.6600 | 0.8243 |
+| 0.05 | 0.0092 | 0.0521 | 0.9958 | 0.9358 | 0.7839 |
+| 0.10 | 0.0233 | 0.0996 | 0.9867 | 0.8900 | 0.7887 |
+| 0.20 | 0.0542 | 0.1929 | 0.9942 | 0.8025 | 0.8114 |
+| 0.30 | 0.1000 | 0.2942 | 0.9808 | 0.7125 | 0.8204 |
+| 0.40 | 0.1663 | 0.3917 | 0.9600 | 0.6175 | 0.8282 |
+| 0.50 | 0.2504 | 0.4950 | 0.9017 | 0.5092 | 0.8341 |
+| 0.60 | 0.3550 | 0.6017 | 0.8142 | 0.3958 | 0.8380 |
+| 0.70 | 0.4892 | 0.7008 | 0.6792 | 0.3025 | 0.8410 |
+| 0.80 | 0.6517 | 0.8058 | 0.4892 | 0.1992 | 0.8446 |
 <!-- arqp-results:end -->
 
-In the simulated lossy environment, ARQP-v2 reduced final packet loss compared with the UDP baseline across all tested non-zero drop rates.
+In the simulated lossy environment, ARQP-v2 reduces final packet loss compared with the UDP baseline across the tested non-zero drop rates.
 
-At 30% simulated DATA loss, ARQP-v2 reduced final loss from `0.3225` to `0.1050` and improved critical delivery from `0.6600` to `0.9700` compared with the UDP baseline.
+The generated table above is the source of truth for the exact numbers. It is updated directly from `results/summary.csv`.
 
 The tradeoff is overhead. ARQP-v2 uses additional bytes for headers, ACK/NACK control, FEC repair packets, FEC metadata, retransmission attempts, and optional security metadata.
 
@@ -321,7 +330,7 @@ The tradeoff is overhead. ARQP-v2 uses additional bytes for headers, ACK/NACK co
 
 ## Result Graphs
 
-If these files are missing, run `python experiments/plot_results.py` after generating experiment CSVs.
+If these files are missing, run `python experiments/plot_results.py --results-dir results` after generating experiment CSVs.
 
 ![Final Loss Rate](results/final_loss_rate.png)
 
@@ -329,9 +338,17 @@ If these files are missing, run `python experiments/plot_results.py` after gener
 
 ![Critical Delivery Rate](results/critical_delivery_rate.png)
 
+![Deadline Miss Rate](results/deadline_miss_rate.png)
+
+![Critical Deadline Success Rate](results/critical_deadline_success_rate.png)
+
+![Recovery Success Rate](results/recovery_success_rate.png)
+
 ![Overhead Ratio](results/overhead_ratio.png)
 
 ![Recovery Success](results/recovery_success.png)
+
+![Presentation Summary](results/presentation_summary.png)
 
 ---
 
@@ -347,8 +364,16 @@ Important columns:
 | `true_final_loss_rate` | actual delivery failure rate: `1 - delivered_data_packets / expected_data_packets` |
 | `final_loss_rate` | kept for compatibility; in current experiment output this follows `true_final_loss_rate` |
 | `critical_delivery_rate` | delivery rate for important traffic |
+| `deadline_success_rate` | delivered-before-deadline DATA packets divided by expected DATA packets |
+| `deadline_miss_rate` | delivered-after-deadline DATA packets divided by expected DATA packets |
+| `critical_deadline_success_rate` | deadline success rate for `R2_PROTECTED` and `R3_CRITICAL` packets |
+| `critical_deadline_miss_rate` | deadline miss rate for `R2_PROTECTED` and `R3_CRITICAL` packets |
 | `overhead_ratio` | protocol overhead relative to total transmitted bytes |
+| `recovery_attempt_count` | detected missing DATA packets that ARQP-v2 attempted to recover |
 | `recovery_success_count` | average FEC recoveries per trial |
+| `recovery_success_rate` | recovery successes divided by recovery attempts |
+| `recovered_critical_packets` | recovered important packets |
+| `recovered_normal_packets` | recovered non-critical packets |
 | `average_delivery_latency_ms` | simulated average DATA delivery latency |
 | `p95_delivery_latency_ms` | simulated p95 DATA delivery latency |
 
@@ -372,7 +397,9 @@ TCP and ARQP-v2 optimize for different goals.
 
 TCP provides reliable ordered byte-stream delivery. ARQP-v2 provides selective recovery for priority-classified datagrams.
 
-Therefore, TCP is included as a reference point, not as a direct replacement target. The main comparison target for packet-loss behavior is the UDP baseline.
+The TCP-like baseline keeps high delivery rate, but models retransmission latency and deadline misses under loss. This shows why reliable delivery can still be unsuitable for realtime state: late packets can become useless even when eventually delivered.
+
+Therefore, TCP is included as a realtime tradeoff reference point, not as a direct replacement target. The main comparison target for packet-loss behavior is the UDP baseline.
 
 ---
 
@@ -404,7 +431,7 @@ src/arqp/              Protocol implementation
 src/arqp/transport/    UDP transport and lossy transport wrappers
 examples/              Local client/server demos
 experiments/           ARQP, UDP, TCP experiments and plotting scripts
-docs/                  Protocol notes, result analysis, limitations
+docs/                  Protocol spec, threat model, result analysis, limitations
 tests/                 Pytest coverage
 results/               Generated CSV and PNG experiment outputs
 ```
@@ -422,7 +449,7 @@ pytest
 Expected result:
 
 ```text
-94 passed
+97 passed
 ```
 
 ---
@@ -436,8 +463,8 @@ Before publishing or submitting the project, verify:
 * `python -m build` succeeds
 * wheel install/import smoke check succeeds
 * `python experiments/arqp_benchmark.py --mode all --count 1000 --json` runs
-* `run_all_experiments.py` runs
-* `plot_results.py` runs
+* `python experiments/run_all_experiments.py --security aead --trials 300 --deadline-ms 100 --drop-rates 0.0 0.05 0.1 0.2 0.3 0.4 0.5 0.6 0.7 0.8 --results-dir results` runs
+* `python experiments/plot_results.py --results-dir results` runs
 * example client/server smoke test passes
 * UDP baseline comparison is available
 * TCP baseline reference is available

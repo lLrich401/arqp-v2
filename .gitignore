@@ -35,5 +35,9 @@ results/burst/*
 !results/final_loss_rate.png
 !results/true_final_loss_rate.png
 !results/critical_delivery_rate.png
+!results/deadline_miss_rate.png
+!results/critical_deadline_success_rate.png
 !results/overhead_ratio.png
 !results/recovery_success.png
+!results/recovery_success_rate.png
+!results/presentation_summary.png

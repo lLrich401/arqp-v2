@@ -11,6 +11,13 @@
 - Switched the application receive queue to `deque` for constant-time delivery.
 - Made FEC adaptation consume raw/final loss and jitter-aware effective loss estimates.
 - Coalesced due NACKs into range payloads and added jitter-aware exponential NACK backoff.
+- Added deadline success/miss metrics to ARQP, UDP, TCP-like experiments, and summary CSV output.
+- Updated the TCP-like baseline to model retransmission latency and realtime deadline misses while preserving high delivery rate.
+- Extended default experiment drop rates to `0.0..0.8` and default all-experiment trials to `300`.
+- Added recovery attempt/success/failure rates and recovered critical/normal packet counters.
+- Added deadline and presentation-oriented plots.
+- Added experiment, protocol spec, threat model, SDG use-case, security, and contributing documentation.
+- Strengthened the AEAD development-key warning when `ARQP_SHARED_KEY` is not set.
 
 ## v1.0.0rc1
 
@@ -54,7 +61,7 @@ Current local validation:
 ```text
 ruff: all checks passed
 mypy: no issues found in 18 source files
-pytest: 94 passed
+pytest: 97 passed
 compileall: passed
 python -m build: built sdist and wheel
 wheel install/import smoke check: passed
@@ -110,7 +117,7 @@ The generated `results/summary.csv` shows:
 Current validation:
 
 ```text
-94 passed
+97 passed
 ```
 
 ## Known Limitations
