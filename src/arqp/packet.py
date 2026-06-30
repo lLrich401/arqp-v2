@@ -5,14 +5,15 @@ import time
 from dataclasses import dataclass
 
 from .constants import MAGIC, VERSION, PacketType, Priority
-from .crypto import TAG_SIZE, make_tag, verify_tag
+from .crypto import TAG_SIZE, make_tag_parts, verify_tag_parts
 from .security import AEAD_TAG_SIZE, CLIENT_TO_SERVER, SecurityMode, decrypt_payload, encrypt_payload
 
 # magic(2), version(1), type(1), priority(1), flags(1),
 # connection_id(8), seq(4), sent_at_ms(8), deadline_ms(2),
 # fec_group_id(4), fec_index(1), fec_k(1), fec_m(1), payload_len(2)
 HEADER_FORMAT = "!2sBBBBQIQHIBBBH"
-HEADER_SIZE = struct.calcsize(HEADER_FORMAT)
+HEADER_STRUCT = struct.Struct(HEADER_FORMAT)
+HEADER_SIZE = HEADER_STRUCT.size
 
 UINT8_MAX = 0xFF
 UINT16_MAX = 0xFFFF
@@ -82,8 +83,7 @@ def _pack_header(packet: Packet) -> bytes:
     _require_uint("fec_k", packet.fec_k, UINT8_MAX)
     _require_uint("fec_m", packet.fec_m, UINT8_MAX)
     _require_uint("payload_len", payload_len, UINT16_MAX)
-    return struct.pack(
-        HEADER_FORMAT,
+    return HEADER_STRUCT.pack(
         MAGIC,
         VERSION,
         int(packet_type),
@@ -118,7 +118,7 @@ def _unpack_header(header: bytes) -> tuple[int, ...]:
         fec_k,
         fec_m,
         payload_len,
-    ) = struct.unpack(HEADER_FORMAT, base_header)
+    ) = HEADER_STRUCT.unpack(base_header)
 
     if magic != MAGIC:
         raise ValueError("invalid magic")
@@ -153,10 +153,10 @@ def encode_packet(
     mode = SecurityMode.parse(security_mode)
     header = _pack_header(packet)
     if mode == SecurityMode.NONE:
-        return header + packet.payload
+        return b"".join((header, packet.payload))
     if mode == SecurityMode.HMAC:
-        tag = make_tag(secret_key, header + packet.payload)
-        return header + tag + packet.payload
+        tag = make_tag_parts(secret_key, header, packet.payload)
+        return b"".join((header, tag, packet.payload))
     if mode == SecurityMode.AEAD:
         encrypted_payload = encrypt_payload(
             header,
@@ -207,7 +207,7 @@ def decode_packet(
             raise ValueError("packet too short")
         tag = raw[real_header_size:real_header_size + TAG_SIZE]
         payload = raw[real_header_size + TAG_SIZE:]
-        if not verify_tag(secret_key, header + payload, tag):
+        if not verify_tag_parts(secret_key, tag, header, payload):
             raise ValueError("invalid auth tag")
     elif mode == SecurityMode.AEAD:
         encrypted_payload = raw[real_header_size:]

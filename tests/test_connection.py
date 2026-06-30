@@ -885,7 +885,7 @@ def test_two_lost_r2_data_fec_fails_and_nack_targets_missing(capsys):
 
     sent_packets = decode_sent_packets(conn, transport)
     nack_packets = [packet for packet in sent_packets if packet.packet_type == PacketType.NACK]
-    assert [nack_values(conn, packet) for packet in nack_packets] == [[3], [5]]
+    assert [nack_values(conn, packet) for packet in nack_packets] == [[3, 5]]
     out = capsys.readouterr().out
     assert "recover-fail priority=R2_PROTECTED group=1 missing_seq=3" in out
     assert "recover-fail priority=R2_PROTECTED group=1 missing_seq=5" in out
@@ -964,6 +964,20 @@ def test_nack_limiter_blocks_duplicate_seq_inside_cooldown():
 
     assert limiter.allow(seq, smoothed_rtt_ms)
     assert not limiter.allow(seq, smoothed_rtt_ms)
+
+
+def test_nack_limiter_uses_jitter_and_exponential_backoff():
+    limiter = NackLimiter()
+    seq = 42
+    smoothed_rtt_ms = 50.0
+    jitter_ms = 100.0
+
+    assert limiter.cooldown_ms(smoothed_rtt_ms, jitter_ms) == 50
+    assert limiter.allow(seq, smoothed_rtt_ms, jitter_ms)
+    limiter.last_sent_ms[seq] -= 99
+    assert not limiter.allow(seq, smoothed_rtt_ms, jitter_ms)
+    limiter.last_sent_ms[seq] -= 1
+    assert limiter.allow(seq, smoothed_rtt_ms, jitter_ms)
 
 
 def test_r2_fec_packet_payload_is_group_payload_xor_and_not_all_zero():

@@ -20,6 +20,9 @@ from .types import NetworkMetrics
 R1_FEC_LOSS_THRESHOLD = 0.05
 FEC_SAFETY_FACTOR = 1.5
 MAX_FEC_OVERHEAD = 0.25
+FINAL_LOSS_RECOVERY_MULTIPLIER = 2.0
+MAX_JITTER_LOSS_BONUS = 0.10
+LOSS_DECAY_FACTOR = 0.90
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,13 +94,27 @@ class FECGroupManager:
         group_id: int,
         metrics: NetworkMetrics | None = None,
     ) -> bool:
-        loss_rate = metrics.loss_rate if metrics is not None else self.loss_rate
+        loss_rate = self.adaptive_loss_rate(metrics) if metrics is not None else self.loss_rate
         if not self._fec_enabled(priority, loss_rate):
             return False
         policy = self.policy(priority)
         key = FECGroupKey(priority, group_id)
         group = self._valid_group_packets(key)
         return len(group) >= policy.group_size
+
+    def update_from_metrics(self, metrics: NetworkMetrics) -> float:
+        observed = self.adaptive_loss_rate(metrics)
+        self.loss_rate = max(observed, self.loss_rate * LOSS_DECAY_FACTOR)
+        return self.loss_rate
+
+    def adaptive_loss_rate(self, metrics: NetworkMetrics) -> float:
+        observed = max(metrics.loss_rate, metrics.raw_loss_rate)
+        if metrics.final_loss_rate > 0:
+            observed = max(observed, metrics.final_loss_rate * FINAL_LOSS_RECOVERY_MULTIPLIER)
+        if metrics.smoothed_rtt_ms > 0 and metrics.jitter_ms > metrics.smoothed_rtt_ms:
+            jitter_ratio = metrics.jitter_ms / metrics.smoothed_rtt_ms
+            observed += min(MAX_JITTER_LOSS_BONUS, jitter_ratio * 0.02)
+        return min(1.0, observed)
 
     def build_repair_packet(self, priority: Priority, group_id: int) -> Packet | None:
         packets = self.build_repair_packets(priority, group_id)

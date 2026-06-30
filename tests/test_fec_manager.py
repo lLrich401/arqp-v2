@@ -200,3 +200,33 @@ def test_fec_add_debug_log(capsys):
     manager.add_packet(make_data(Priority.R2_PROTECTED, 1, b"r2"))
 
     assert "fec-add priority=R2_PROTECTED group=1 count=1/4 seq=1" in capsys.readouterr().out
+
+
+def test_adaptive_fec_uses_raw_loss_to_enable_r1_fec():
+    manager = FECGroupManager(123, loss_rate=0.0)
+    metrics = NetworkMetrics(loss_rate=0.01, raw_loss_rate=0.08)
+
+    effective = manager.update_from_metrics(metrics)
+    key = manager.add_packet(make_data(Priority.R1_FRESH, 1, b"r1"))
+
+    assert effective == 0.08
+    assert key == FECGroupKey(Priority.R1_FRESH, 1)
+
+
+def test_adaptive_fec_uses_final_loss_to_raise_r2_repairs():
+    manager = FECGroupManager(123, loss_rate=0.0)
+    metrics = NetworkMetrics(loss_rate=0.01, raw_loss_rate=0.01, final_loss_rate=0.30)
+
+    effective = manager.update_from_metrics(metrics)
+
+    assert effective == 0.60
+    assert manager.repair_count(Priority.R2_PROTECTED, effective) == 2
+
+
+def test_adaptive_fec_loss_estimate_decays_when_loss_drops():
+    manager = FECGroupManager(123, loss_rate=0.50)
+    metrics = NetworkMetrics(loss_rate=0.0, raw_loss_rate=0.0, final_loss_rate=0.0)
+
+    effective = manager.update_from_metrics(metrics)
+
+    assert effective == 0.45

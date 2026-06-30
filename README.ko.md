@@ -290,7 +290,7 @@ pytest
 현재 기대 결과:
 
 ```text
-90 passed
+94 passed
 ```
 
 ## 재현 체크리스트

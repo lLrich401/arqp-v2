@@ -1,5 +1,17 @@
 # Release Notes
 
+## Unreleased
+
+### Performance and Reliability
+
+- Added `experiments/arqp_benchmark.py` for local packet encode/decode and in-process connection loopback benchmarks.
+- Reduced packet HMAC overhead by signing header and payload chunks without concatenating them first.
+- Reused `struct.Struct` instances for packet headers and control payloads.
+- Reused the UDP receive buffer through `recvfrom_into`.
+- Switched the application receive queue to `deque` for constant-time delivery.
+- Made FEC adaptation consume raw/final loss and jitter-aware effective loss estimates.
+- Coalesced due NACKs into range payloads and added jitter-aware exponential NACK backoff.
+
 ## v1.0.0rc1
 
 This release candidate tightens the protocol surface and project quality gates. It includes a wire-format breaking change from packet version 2 to version 3.
@@ -42,7 +54,7 @@ Current local validation:
 ```text
 ruff: all checks passed
 mypy: no issues found in 18 source files
-pytest: 90 passed
+pytest: 94 passed
 compileall: passed
 python -m build: built sdist and wheel
 wheel install/import smoke check: passed
@@ -98,7 +110,7 @@ The generated `results/summary.csv` shows:
 Current validation:
 
 ```text
-90 passed
+94 passed
 ```
 
 ## Known Limitations

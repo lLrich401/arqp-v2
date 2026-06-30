@@ -25,12 +25,15 @@ CONTROL_SEQ_START = 0x80000000
 MAX_DATA_SEQ = CONTROL_SEQ_START - 1
 ACK_PAYLOAD_FORMAT = "!I"
 NACK_RANGE_FORMAT = "!II"
+ACK_PAYLOAD_STRUCT = struct.Struct(ACK_PAYLOAD_FORMAT)
+NACK_RANGE_STRUCT = struct.Struct(NACK_RANGE_FORMAT)
 MAX_NACK_EXPANDED_SEQS = 1024
 REPLAY_WINDOW_SIZE = 4096
 STATE_TTL_MS = 30_000
 MAX_SENT_CACHE_SIZE = 4096
 HELLO_MAGIC = b"H1"
 HELLO_PAYLOAD_FORMAT = "!2sBBI"
+HELLO_PAYLOAD_STRUCT = struct.Struct(HELLO_PAYLOAD_FORMAT)
 SECURITY_MODE_IDS = {
     SecurityMode.NONE: 0,
     SecurityMode.HMAC: 1,
@@ -71,21 +74,22 @@ class NackLimiter:
         self.last_sent_ms: dict[int, int] = {}
         self.sent_counts: dict[int, int] = {}
 
-    def allow(self, seq: int, smoothed_rtt_ms: float) -> bool:
+    def allow(self, seq: int, smoothed_rtt_ms: float, jitter_ms: float = 0.0) -> bool:
         now = now_ms_epoch()
-        cooldown = self.cooldown_ms(smoothed_rtt_ms)
+        sent_count = self.sent_counts.get(seq, 0)
+        cooldown = self.cooldown_ms(smoothed_rtt_ms, jitter_ms) * (2 ** sent_count)
         last = self.last_sent_ms.get(seq, 0)
-        if self.sent_counts.get(seq, 0) >= self.max_repeats_per_seq:
+        if sent_count >= self.max_repeats_per_seq:
             return False
         if now - last >= cooldown:
             self.last_sent_ms[seq] = now
-            self.sent_counts[seq] = self.sent_counts.get(seq, 0) + 1
+            self.sent_counts[seq] = sent_count + 1
             return True
         return False
 
     @staticmethod
-    def cooldown_ms(smoothed_rtt_ms: float) -> int:
-        return max(20, int(smoothed_rtt_ms * 0.5))
+    def cooldown_ms(smoothed_rtt_ms: float, jitter_ms: float = 0.0) -> int:
+        return max(20, int(smoothed_rtt_ms * 0.5 + jitter_ms * 0.25))
 
     def clear(self, seq: int) -> None:
         self.last_sent_ms.pop(seq, None)
@@ -146,7 +150,7 @@ class ARQPConnection:
         self.nacked_data_seqs: set[int] = set()
         self.recovered_payloads: dict[int, bytes] = {}
         self.recovered_data_seqs: set[int] = set()
-        self._app_queue: list[tuple[Packet, Address]] = []
+        self._app_queue: deque[tuple[Packet, Address]] = deque()
         self._debug_queue: list[str] = []
         self._recv_handlers: dict[PacketType, Callable[[Packet, Address], bool]] = {
             PacketType.DATA: self._handle_data,
@@ -179,7 +183,7 @@ class ARQPConnection:
             deadline_ms=policy.deadline_ms,
             sent_at_ms=now_ms_epoch(),
         )
-        self.fec_manager.loss_rate = self.metrics.metrics.loss_rate
+        self.fec_manager.update_from_metrics(self.metrics.metrics)
         fec_key = self.fec_manager.add_packet(packet)
 
         self.next_seq += 1
@@ -218,7 +222,7 @@ class ARQPConnection:
 
     def recv_once(self) -> tuple[Packet, Address] | None:
         if self._app_queue:
-            return self._app_queue.pop(0)
+            return self._app_queue.popleft()
 
         try:
             raw, addr = self.transport.recv(MAX_PACKET_SIZE)
@@ -226,7 +230,7 @@ class ARQPConnection:
             self._flush_pending_nacks()
             self._cleanup_state()
             if self._app_queue:
-                return self._app_queue.pop(0)
+                return self._app_queue.popleft()
             return None
 
         try:
@@ -260,7 +264,7 @@ class ARQPConnection:
         self._flush_pending_nacks()
         self._cleanup_state()
         if self._app_queue:
-            return self._app_queue.pop(0)
+            return self._app_queue.popleft()
         if deliver_packet:
             return packet, addr
         return None
@@ -270,8 +274,7 @@ class ARQPConnection:
         return decode_packet(raw, self.secret_key, self.security_mode, direction_id)
 
     def _encode_hello_payload(self) -> bytes:
-        return struct.pack(
-            HELLO_PAYLOAD_FORMAT,
+        return HELLO_PAYLOAD_STRUCT.pack(
             HELLO_MAGIC,
             VERSION,
             SECURITY_MODE_IDS[self.security_mode],
@@ -279,10 +282,10 @@ class ARQPConnection:
         )
 
     def _decode_hello_payload(self, payload: bytes) -> tuple[int, SecurityMode, int] | None:
-        if len(payload) != struct.calcsize(HELLO_PAYLOAD_FORMAT):
+        if len(payload) != HELLO_PAYLOAD_STRUCT.size:
             return None
         try:
-            magic, version, mode_id, direction_id = struct.unpack(HELLO_PAYLOAD_FORMAT, payload)
+            magic, version, mode_id, direction_id = HELLO_PAYLOAD_STRUCT.unpack(payload)
         except struct.error:
             return None
         if magic != HELLO_MAGIC:
@@ -719,16 +722,23 @@ class ARQPConnection:
             return
         now = now_ms_epoch()
         due = [pending for pending in self.pending_nacks.values() if pending.due_at_ms <= now]
+        send_by_addr: dict[Address, list[int]] = defaultdict(list)
         for pending in sorted(due, key=lambda item: item.seq):
             if pending.seq in self.recovered_payloads:
                 self._cancel_pending_nack(pending.seq, "fec_recovered")
                 continue
-            if self.nack_limiter.allow(pending.seq, self.metrics.metrics.smoothed_rtt_ms):
+            if self.nack_limiter.allow(
+                pending.seq,
+                self.metrics.metrics.smoothed_rtt_ms,
+                self.metrics.metrics.jitter_ms,
+            ):
                 self.metrics.on_final_loss()
                 self.nacked_data_seqs.add(pending.seq)
                 self._debug_loss(f"nack-send missing_seq={pending.seq} reason=fec_timeout")
-                self._send_nack_range([pending.seq], pending.addr)
+                send_by_addr[pending.addr].append(pending.seq)
             self.pending_nacks.pop(pending.seq, None)
+        for addr, seqs in send_by_addr.items():
+            self._send_nack_range(seqs, addr)
 
     def _cancel_pending_nack(self, seq: int, reason: str) -> None:
         if self.pending_nacks.pop(seq, None) is not None:
@@ -800,7 +810,8 @@ class ARQPConnection:
         return sent_at_ms > 0 and now_ms - sent_at_ms > ttl_ms
 
     def _fec_wait_ms(self) -> int:
-        return max(20, int(self.metrics.metrics.smoothed_rtt_ms * 0.5))
+        metrics = self.metrics.metrics
+        return max(20, int(metrics.smoothed_rtt_ms * 0.5 + metrics.jitter_ms * 0.25))
 
     def _record_control_packet(self, packet: Packet) -> bool:
         if packet.seq in self.control_received:
@@ -902,17 +913,17 @@ class ARQPConnection:
 
     @staticmethod
     def _encode_nack_ranges(ranges: list[NackRange]) -> bytes:
-        return b"".join(struct.pack(NACK_RANGE_FORMAT, item.start, item.end) for item in ranges)
+        return b"".join(NACK_RANGE_STRUCT.pack(item.start, item.end) for item in ranges)
 
     @staticmethod
     def _decode_nack_ranges(payload: bytes) -> list[NackRange] | None:
-        if len(payload) % struct.calcsize(NACK_RANGE_FORMAT) != 0:
+        if len(payload) % NACK_RANGE_STRUCT.size != 0:
             return None
         ranges: list[NackRange] = []
         expanded_count = 0
         try:
-            for offset in range(0, len(payload), struct.calcsize(NACK_RANGE_FORMAT)):
-                start, end = struct.unpack(NACK_RANGE_FORMAT, payload[offset:offset + struct.calcsize(NACK_RANGE_FORMAT)])
+            for offset in range(0, len(payload), NACK_RANGE_STRUCT.size):
+                start, end = NACK_RANGE_STRUCT.unpack(payload[offset:offset + NACK_RANGE_STRUCT.size])
                 expanded_count += end - start + 1
                 if expanded_count > MAX_NACK_EXPANDED_SEQS:
                     return None
@@ -923,13 +934,13 @@ class ARQPConnection:
 
     @staticmethod
     def _encode_ack_payload(seq: int) -> bytes:
-        return struct.pack(ACK_PAYLOAD_FORMAT, seq)
+        return ACK_PAYLOAD_STRUCT.pack(seq)
 
     @staticmethod
     def _decode_ack_payload(payload: bytes) -> int | None:
-        if len(payload) != struct.calcsize(ACK_PAYLOAD_FORMAT):
+        if len(payload) != ACK_PAYLOAD_STRUCT.size:
             return None
-        return struct.unpack(ACK_PAYLOAD_FORMAT, payload)[0]
+        return ACK_PAYLOAD_STRUCT.unpack(payload)[0]
 
     @staticmethod
     def _iter_nack_ranges(ranges: list[NackRange]) -> list[int]:

@@ -118,6 +118,7 @@ ARQP-v2 does not claim to be better than TCP in all cases. It focuses on realtim
 * Lossy transport wrapper for experiments
 * UDP baseline experiment
 * TCP baseline experiment
+* Local packet and connection loopback benchmarks
 * CSV result generation
 * PNG graph generation
 * Pytest test suite
@@ -421,7 +422,7 @@ pytest
 Expected result:
 
 ```text
-90 passed
+94 passed
 ```
 
 ---
@@ -434,6 +435,7 @@ Before publishing or submitting the project, verify:
 * `ruff` and `mypy` pass
 * `python -m build` succeeds
 * wheel install/import smoke check succeeds
+* `python experiments/arqp_benchmark.py --mode all --count 1000 --json` runs
 * `run_all_experiments.py` runs
 * `plot_results.py` runs
 * example client/server smoke test passes
