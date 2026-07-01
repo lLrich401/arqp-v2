@@ -167,6 +167,12 @@ def loopback_benchmark(count: int, payload_size: int, security_mode: SecurityMod
     return summary
 
 
+def write_results(results: list[dict[str, Any]], output: str | Path) -> None:
+    output_path = Path(output)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    output_path.write_text(json.dumps(results, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+
 def print_results(results: list[dict[str, Any]], as_json: bool) -> None:
     if as_json:
         print(json.dumps(results, indent=2, sort_keys=True))
@@ -189,6 +195,7 @@ def main() -> None:
     parser.add_argument("--count", type=int, default=10_000)
     parser.add_argument("--payload-size", type=int, default=128)
     parser.add_argument("--json", action="store_true")
+    parser.add_argument("--output", help="write benchmark results as JSON")
     args = parser.parse_args()
 
     security_mode = SecurityMode.parse(args.security)
@@ -197,6 +204,8 @@ def main() -> None:
         results.append(packet_benchmark(args.count, args.payload_size, security_mode))
     if args.mode in {"loopback", "all"}:
         results.append(loopback_benchmark(args.count, args.payload_size, security_mode))
+    if args.output:
+        write_results(results, args.output)
     print_results(results, args.json)
 
 

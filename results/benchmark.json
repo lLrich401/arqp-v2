@@ -1,0 +1,31 @@
+[
+  {
+    "cpu_seconds": 0.015625,
+    "elapsed_seconds": 0.0185,
+    "latency_ms_p50": 0.016,
+    "latency_ms_p95": 0.0188,
+    "latency_ms_p99": 0.0355,
+    "messages": 1000,
+    "messages_per_second": 54053.18,
+    "name": "packet_encode_decode",
+    "payload_bytes": 128,
+    "payload_mbps": 55.35,
+    "peak_memory_bytes": 34111
+  },
+  {
+    "control_packets": 0,
+    "cpu_seconds": 0.34375,
+    "elapsed_seconds": 0.342578,
+    "fec_packets": 0,
+    "latency_ms_p50": 0.2303,
+    "latency_ms_p95": 0.3862,
+    "latency_ms_p99": 0.5122,
+    "messages": 1000,
+    "messages_per_second": 2919.04,
+    "name": "connection_loopback",
+    "overhead_ratio": 0.292818,
+    "payload_bytes": 128,
+    "payload_mbps": 2.989,
+    "peak_memory_bytes": 192504
+  }
+]

@@ -5,6 +5,7 @@
 ### Performance and Reliability
 
 - Added `experiments/arqp_benchmark.py` for local packet encode/decode and in-process connection loopback benchmarks.
+- Added JSON benchmark output support for reproducible performance evidence.
 - Reduced packet HMAC overhead by signing header and payload chunks without concatenating them first.
 - Reused `struct.Struct` instances for packet headers and control payloads.
 - Reused `struct.Struct` instances for FEC repair metadata and cached GF(256) multiplication tables.

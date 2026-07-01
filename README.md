@@ -261,6 +261,12 @@ Run traffic mix experiments with different `R2_PROTECTED` ratios:
 python experiments/traffic_mix_experiment.py --security hmac --trials 50 --drop-rates 0.1 0.2 0.3 --r2-ratios 0.25 0.5 0.75
 ```
 
+Generate benchmark evidence:
+
+```powershell
+python experiments/arqp_benchmark.py --mode all --count 1000 --payload-size 128 --json --output results/benchmark.json
+```
+
 Update the English and Korean README result tables from `results/summary.csv`:
 
 ```powershell
@@ -277,6 +283,7 @@ results/tcp_results.csv
 results/summary.csv
 results/burst/summary.csv
 results/traffic_mix_results.csv
+results/benchmark.json
 ```
 
 Generate graphs:
@@ -455,7 +462,7 @@ pytest
 Expected result:
 
 ```text
-105 passed
+106 passed
 ```
 
 ---
@@ -468,7 +475,7 @@ Before publishing or submitting the project, verify:
 * `ruff` and `mypy` pass
 * `python -m build` succeeds
 * wheel install/import smoke check succeeds
-* `python experiments/arqp_benchmark.py --mode all --count 1000 --json` runs
+* `python experiments/arqp_benchmark.py --mode all --count 1000 --payload-size 128 --json --output results/benchmark.json` runs
 * benchmark smoke tests cover packet encode/decode and in-memory loopback paths
 * `python experiments/run_all_experiments.py --security aead --trials 300 --deadline-ms 100 --drop-rates 0.0 0.05 0.1 0.2 0.3 0.4 0.5 0.6 0.7 0.8 --results-dir results` runs
 * `python experiments/run_all_experiments.py --security aead --trials 300 --deadline-ms 100 --drop-rates 0.0 0.05 0.1 0.2 0.3 0.4 0.5 0.6 0.7 0.8 --results-dir results --jobs 4` runs

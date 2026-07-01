@@ -21,7 +21,7 @@ Local microbenchmarks are available for packet encode/decode and in-memory
 connection loopback overhead:
 
 ```powershell
-python experiments/arqp_benchmark.py --mode all --count 1000 --payload-size 128 --json
+python experiments/arqp_benchmark.py --mode all --count 1000 --payload-size 128 --json --output results/benchmark.json
 ```
 
 For Linux network emulation profiles, see `experiments/netem.md`.
@@ -39,6 +39,7 @@ Outputs:
 - `results/recovery_success_rate.png`
 - `results/overhead_ratio.png`
 - `results/presentation_summary.png`
+- `results/benchmark.json`
 
 ## Metrics
 

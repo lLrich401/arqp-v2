@@ -32,6 +32,7 @@ results/*
 results/burst/*
 !results/burst/summary.csv
 !results/traffic_mix_results.csv
+!results/benchmark.json
 !results/final_loss_rate.png
 !results/true_final_loss_rate.png
 !results/critical_delivery_rate.png
