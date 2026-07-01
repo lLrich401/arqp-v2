@@ -18,7 +18,7 @@ ARQP-v2 reports both detected loss and true final loss:
 - `recovery_fail_rate`: detected losses still unrecovered after FEC/NACK processing.
 - `true_final_loss_rate`: actual delivery failure, computed as `1 - delivered_data_packets / expected_data_packets`.
 
-FEC repair packets include per-shard sequence metadata, so ARQP-v2 can infer a trailing missing R2 shard even when no later DATA packet reveals a normal sequence gap. R2 uses adaptive weighted parity repairs: low estimated loss emits fewer repairs, while higher estimated loss emits two repairs and can recover up to two missing shards per group when both repairs arrive. Longer consecutive loss ranges can still exceed FEC capacity. For that reason, the main performance metric is `true_final_loss_rate`, interpreted together with `critical_delivery_rate`.
+FEC repair packets include per-shard sequence metadata, so ARQP-v2 can infer a trailing missing R2 shard even when no later DATA packet reveals a normal sequence gap. R2 uses adaptive weighted parity repairs: low estimated loss emits fewer repairs, while higher estimated loss emits repairs and can recover up to the available repair count per group when enough repair packets arrive. The published CSV results use the default `balanced` profile; the optional `strong` profile is available for heavier loss experiments. Longer consecutive loss ranges can still exceed FEC capacity. For that reason, the main performance metric is `true_final_loss_rate`, interpreted together with `critical_delivery_rate`.
 
 ARQP-v2 also observes raw loss as drop rate increases, but it reduces the remaining true final loss through adaptive R2 weighted FEC recovery, FEC sequence metadata, and delayed NACK fallback. The summary output shows ARQP-v2 keeping true final loss lower than UDP across nonzero drop rates.
 
@@ -54,3 +54,5 @@ at the cost of additional overhead_ratio.
 ```
 
 This makes ARQP-v2 a useful research prototype for realtime protocols where not all packets have equal recovery value.
+
+For a paper-style generated summary, see `docs/performance_report.md`. For physical-link evidence under Linux `tc netem` or a real WAN, use `experiments/long_run_netem.py` and archive the generated manifest beside the CSV.

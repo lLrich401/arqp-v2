@@ -26,6 +26,24 @@ python experiments/arqp_benchmark.py --mode all --count 1000 --payload-size 128 
 
 For Linux network emulation profiles, see `experiments/netem.md`.
 
+For a long-running UDP socket measurement under Linux `tc netem`, use:
+
+```bash
+python experiments/long_run_netem.py --profile random_5 --interface eth0 --dry-run --results-dir results/wan
+python experiments/long_run_netem.py --profile random_5 --interface eth0 --apply-netem --start-local-server --duration-sec 600 --pps 20 --results-dir results/wan
+```
+
+The first command prints the `tc` commands without changing the host. The second
+command applies netem, starts a local ARQP echo server, records echo latency and
+deadline results, and writes `results/wan/wan_manifest.json` plus
+`results/wan/wan_results.csv`.
+
+Generate the report-style performance analysis:
+
+```powershell
+python experiments/generate_report.py --summary results/summary.csv --benchmark results/benchmark.json --output docs/performance_report.md
+```
+
 Outputs:
 
 - `results/arqp_results.csv`
@@ -40,6 +58,9 @@ Outputs:
 - `results/overhead_ratio.png`
 - `results/presentation_summary.png`
 - `results/benchmark.json`
+- `docs/performance_report.md`
+- `results/wan/wan_manifest.json` when running the netem harness
+- `results/wan/wan_results.csv` when running the netem harness
 
 ## Metrics
 
@@ -62,6 +83,11 @@ Outputs:
 R2 FEC uses adaptive overhead tuning. At zero or very low estimated loss it can
 skip repair shards, and once the estimated loss crosses the R2 threshold it
 emits weighted repair shards for protected packets.
+
+The default `balanced` FEC profile is the source of truth for the published CSV
+results. Use `ARQPConnection(fec_profile="strong")` or the async server
+`--fec-profile strong` flag for heavier loss experiments where up to three R2
+repair shards per group are acceptable.
 
 ## Why Deadline Miss Rate Matters
 

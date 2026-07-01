@@ -235,7 +235,7 @@ more missing shards than available repairs, or insufficient metadata
 -> update final_loss_rate
 ```
 
-This behavior makes the current FEC boundary explicit: R2 can recover up to two missing shards with its default two repairs, while larger multi-loss groups require fallback.
+This behavior makes the current FEC boundary explicit: R2 can recover up to the available repair count when enough repair packets arrive. The default `balanced` profile emits up to two repairs, while the optional `strong` profile can emit up to three repairs for heavier loss experiments. Larger multi-loss groups still require fallback.
 
 ## Binary Control Payloads
 

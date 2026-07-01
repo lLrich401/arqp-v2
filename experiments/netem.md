@@ -40,6 +40,25 @@ delivery remains high.
 sudo tc qdisc del dev eth0 root
 ```
 
+## Long-run ARQP harness
+
+`experiments/long_run_netem.py` can apply one of the profiles, run an actual UDP
+ARQP echo workload, and save a manifest plus CSV evidence:
+
+```bash
+python experiments/long_run_netem.py --profile random_5 --interface eth0 --dry-run --results-dir results/wan
+python experiments/long_run_netem.py --profile random_5 --interface eth0 --apply-netem --start-local-server --duration-sec 600 --pps 20 --results-dir results/wan
+```
+
+Outputs:
+
+- `results/wan/wan_manifest.json`: profile, `tc` commands, and run arguments.
+- `results/wan/wan_results.csv`: sent/echoed packets, delivery rate, deadline miss rate, and latency summary.
+
+For two-host WAN tests, start `examples/async_server.py` or `examples/server.py`
+on the receiver and run `long_run_netem.py` on the sender without
+`--start-local-server`.
+
 ## Notes
 
 - WSL often cannot control `netem` reliably. Prefer two Linux VMs or a Linux

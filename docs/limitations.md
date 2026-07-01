@@ -6,23 +6,24 @@ The current design is intentionally small so that the recovery behavior can be i
 
 ## FEC Limits
 
-- Current R2 FEC uses two weighted parity repairs for a group of four DATA shards.
-- R2 can recover up to two lost DATA shards per group when enough repair packets arrive.
+- The default `balanced` R2 FEC profile uses up to two weighted parity repairs for a group of four DATA shards.
+- The optional `strong` profile can emit up to three R2 repair shards for heavier loss experiments.
+- R2 can recover up to the available repair count per group when enough repair packets arrive.
 - If losses exceed the available repair count, recovery is limited.
 - When FEC cannot recover the group, ARQP-v2 falls back to NACK.
 - At high `drop_rate`, recovery success is limited by consecutive losses and retransmission loss.
 
 ## Experiment Limits
 
-- Current experiments use local packet loss simulation.
-- The experiments do not use OS-level network emulation such as `tc netem`.
+- Default CSV experiments use local packet loss simulation.
+- `experiments/long_run_netem.py` provides a Linux `tc netem`/WAN echo measurement path, but those results depend on host kernel, NIC, VM, and interface configuration.
 - The TCP baseline uses a controlled retransmission-delay model rather than kernel-level packet loss injection.
 - The UDP baseline is intentionally simple and has no recovery path.
 
 ## Protocol Limits
 
 - R1_FRESH is intentionally not recovered by default, so fresh-state traffic can be dropped without repair.
-- Congestion control is minimal and should not be considered production-ready.
+- The stable congestion controller provides priority shedding and pacing decisions, but it should not be considered production-grade congestion control.
 - Key exchange is not implemented; AEAD uses a pre-shared key model.
 - A single `ARQPConnection` binds to one remote address and remote connection ID; connection migration is not implemented.
 - Replay protection is a bounded in-memory sequence window, not a full session resumption or key-rotation design.
@@ -30,6 +31,7 @@ The current design is intentionally small so that the recovery behavior can be i
 - HELLO validates preconfigured protocol/security/direction settings, but it is not a cryptographic key exchange.
 - `SecurityMode.NONE` is restricted to loopback IP peers by default, but it remains unauthenticated and should not be used on real networks.
 - QUIC DATAGRAM integration is future work.
+- Full Reed-Solomon/RaptorQ-style FEC, connection migration, and large multi-client WAN validation remain future work.
 
 ## Deployment Status
 

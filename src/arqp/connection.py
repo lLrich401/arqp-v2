@@ -10,7 +10,7 @@ from ipaddress import ip_address
 
 from cryptography.exceptions import InvalidTag
 
-from .congestion import classify_congestion
+from .congestion import CongestionDecision, StableCongestionController, classify_congestion
 from .constants import DEFAULT_SECRET_KEY, MAX_PACKET_SIZE, VERSION, CongestionState, PacketType, Priority
 from .fec import FECGroupKey, decode_repair_payload_metadata
 from .fec_manager import FECGroupManager
@@ -110,6 +110,9 @@ class ARQPConnection:
         allow_insecure_remote: bool = False,
         require_handshake: bool = False,
         state_ttl_ms: int = STATE_TTL_MS,
+        fec_profile: str = "balanced",
+        congestion_control: bool = False,
+        congestion_controller: StableCongestionController | None = None,
     ) -> None:
         self.transport = transport
         self.peer = peer
@@ -142,7 +145,18 @@ class ARQPConnection:
         self.nack_limiter = NackLimiter()
         self.sent_cache: dict[int, Packet] = {}
         self._sent_cache_order: deque[int] = deque()
-        self.fec_manager = FECGroupManager(self.connection_id, debug=fec_debug_side is not None and fec_debug_side != "server")
+        self.fec_manager = FECGroupManager(
+            self.connection_id,
+            debug=fec_debug_side is not None and fec_debug_side != "server",
+            profile=fec_profile,
+        )
+        self.congestion_controller: StableCongestionController | None
+        if congestion_controller is not None:
+            self.congestion_controller = congestion_controller
+        elif congestion_control:
+            self.congestion_controller = StableCongestionController()
+        else:
+            self.congestion_controller = None
         self.fec_groups = self.fec_manager.groups
         self.received_fec: dict[FECGroupKey, list[Packet]] = defaultdict(list)
         self.received_fec_data: dict[FECGroupKey, list[Packet]] = defaultdict(list)
@@ -984,3 +998,8 @@ class ARQPConnection:
 
     def congestion_state(self) -> CongestionState:
         return classify_congestion(self.metrics.metrics)
+
+    def congestion_decision(self, priority: Priority, now_ms: int | None = None) -> CongestionDecision:
+        if self.congestion_controller is None:
+            return CongestionDecision(self.congestion_state(), True, 0, "disabled")
+        return self.congestion_controller.decide(priority, self.metrics.metrics, now_ms)

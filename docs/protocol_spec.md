@@ -43,6 +43,15 @@ HMAC mode appends a 16-byte truncated HMAC tag after the header. AEAD mode encry
 - Repair payloads include original payload lengths and DATA sequence numbers.
 - The first repair is XOR-compatible; additional repairs use GF(256) coefficients.
 
+### FEC Profiles
+
+| Profile | Default | Purpose | R2 behavior |
+| --- | --- | --- | --- |
+| `balanced` | yes | low overhead research baseline | up to two repair shards for a four-shard R2 group under higher estimated loss |
+| `strong` | no | heavier loss or burst-loss experiments | up to three repair shards for a four-shard R2 group |
+
+`ARQPConnection(fec_profile="strong")` and `FECGroupManager(profile="strong")` opt into the stronger profile. The default remains `balanced` for backward compatibility and lower overhead.
+
 ## NACK Behavior
 
 - DATA sequence gaps create pending NACKs for recoverable priorities.
@@ -52,6 +61,16 @@ HMAC mode appends a 16-byte truncated HMAC tag after the header. AEAD mode encry
 - NACK repeats use jitter-aware exponential backoff.
 - Retransmission is skipped when the cached DATA packet can no longer arrive before its realtime deadline.
 - Decoding rejects ranges that expand beyond `1024` sequence numbers.
+
+## Congestion Decision Helper
+
+ARQP-v2 exposes a small sender-side `StableCongestionController`. It classifies congestion from loss, RTT, and jitter, then returns a `CongestionDecision`:
+
+- `allow_send`: whether the packet should be sent.
+- `delay_ms`: a pacing hint for callers that can schedule later sends.
+- `reason`: `send`, `paced`, `shed-low-priority`, `pacing-window-full`, or `disabled`.
+
+The controller sheds `R0_DISPOSABLE` first, sheds `R1_FRESH` under heavier congestion, and keeps `R2_PROTECTED`/`R3_CRITICAL` available with pacing hints. It uses hysteresis before lowering the congestion state so transient good samples do not immediately remove backpressure.
 
 ## Security Modes
 
@@ -66,6 +85,6 @@ AEAD uses `ARQP_SHARED_KEY` when configured. If missing, the implementation keep
 - This is not production-ready.
 - No key exchange or key rotation is implemented.
 - Replay protection is bounded by in-memory sequence windows.
-- Congestion control is minimal.
-- Experiments use local simulation rather than OS network emulation.
+- Congestion control is an experimental decision helper, not a production congestion-control algorithm.
+- Default CSV experiments use local simulation; `experiments/long_run_netem.py` provides a Linux `tc netem`/WAN evidence path.
 - The TCP baseline is a controlled TCP-like latency model, not kernel TCP packet capture.

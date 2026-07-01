@@ -1,3 +1,4 @@
+from .congestion import CongestionDecision, StableCongestionController
 from .connection import ARQPConnection
 from .constants import PacketType, Priority
 from .packet import Packet, decode_packet, encode_packet
@@ -11,4 +12,6 @@ __all__ = [
     "decode_packet",
     "ARQPConnection",
     "SecurityMode",
+    "CongestionDecision",
+    "StableCongestionController",
 ]

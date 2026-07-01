@@ -27,6 +27,11 @@
 - Added experiment, protocol spec, threat model, SDG use-case, security, and contributing documentation.
 - Added benchmark smoke tests and Linux `netem` reproducibility profiles.
 - Strengthened the AEAD development-key warning when `ARQP_SHARED_KEY` is not set.
+- Added selectable FEC profiles, including `strong` for heavier R2 repair experiments.
+- Added a stable congestion decision helper with priority shedding, pacing hints, and recovery hysteresis.
+- Added `examples/async_server.py` for asyncio multi-client ARQP echo serving.
+- Added `experiments/long_run_netem.py` for long-running UDP socket measurements under Linux `tc netem` or real WAN links.
+- Added `experiments/generate_report.py` and `docs/performance_report.md` for paper-style performance analysis.
 
 ## v1.0.0rc1
 

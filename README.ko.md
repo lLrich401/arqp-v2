@@ -58,17 +58,22 @@ ARQP-v2는 이 사이를 목표로 합니다.
 * HELLO preflight handshake
 * `R3_CRITICAL`, `R2_PROTECTED`, `R1_FRESH`, `R0_DISPOSABLE` 우선순위
 * `R2_PROTECTED` weighted parity FEC 복구
+* 높은 손실 실험용 선택 기능인 `strong` FEC profile
 * 우선순위별 FEC 그룹 분리
 * FEC payload 길이 및 DATA sequence metadata
 * 우선순위별 adaptive FEC 손실 추정
 * 낮은 손실률에서 R2 FEC overhead 절감
 * 지연 NACK 및 FEC 성공 시 NACK 취소
+* 우선순위 기반 shed/pacing 결정을 제공하는 안정형 congestion helper
 * deadline 초과 예상 retransmission skip
 * 복구된 DATA를 애플리케이션 receive path로 전달
 * batch receive API: `recv_many(max_packets=64)`
 * HMAC 인증 모드
 * ChaCha20-Poly1305 AEAD 암호화 모드
 * UDP/TCP baseline 실험
+* asyncio 기반 멀티 클라이언트 echo 서버 예제
+* Linux WAN/netem 장기 측정 하니스
+* 논문/보고서 스타일 성능 리포트 생성기
 * `--jobs` 기반 drop-rate 병렬 실험 실행
 * CSV/PNG 결과 생성
 * benchmark JSON 결과 생성
@@ -92,6 +97,12 @@ python -m pip install -e .[dev]
 
 ```powershell
 python examples/server.py --security hmac --host 127.0.0.1 --port 19007
+```
+
+asyncio 멀티 클라이언트 서버 실행:
+
+```powershell
+python examples/async_server.py --security hmac --host 127.0.0.1 --port 19007 --fec-profile strong --congestion-control
 ```
 
 클라이언트 실행:
@@ -150,6 +161,20 @@ benchmark JSON 생성:
 ```powershell
 python experiments/arqp_benchmark.py --mode all --count 1000 --payload-size 128 --json --output results/benchmark.json
 ```
+
+보고서 스타일 성능 분석 생성:
+
+```powershell
+python experiments/generate_report.py --summary results/summary.csv --benchmark results/benchmark.json --output docs/performance_report.md
+```
+
+Linux WAN/netem 장기 측정:
+
+```bash
+python experiments/long_run_netem.py --profile random_5 --interface eth0 --apply-netem --start-local-server --duration-sec 600 --pps 20 --results-dir results/wan
+```
+
+먼저 `--dry-run`으로 `tc netem` 명령을 확인하는 것을 권장합니다.
 
 ---
 
@@ -226,7 +251,7 @@ python -m pytest
 현재 기대 결과:
 
 ```text
-106 passed
+115 passed
 ```
 
 품질 게이트:
@@ -244,12 +269,12 @@ python -m build
 ## 한계
 
 * 연구용 프로토타입이며 production-ready transport가 아닙니다.
-* R2 FEC는 활성화된 경우 그룹당 최대 두 개의 DATA shard를 복구할 수 있습니다.
-* 연속 손실이 FEC repair 수를 초과하면 완전 복구가 어렵습니다.
-* 현재 실험은 로컬 손실 시뮬레이션 중심입니다.
-* production-grade congestion control은 아직 제한적입니다.
-* QUIC DATAGRAM 통합과 고급 FEC는 향후 과제입니다.
-* 대규모 다중 클라이언트 wide-area 검증은 향후 과제입니다.
+* 기본 `balanced` R2 FEC는 repair가 충분히 도착하면 그룹당 최대 두 개의 DATA shard를 복구할 수 있습니다.
+* 선택형 `strong` FEC profile은 높은 손실 실험에서 R2 repair shard를 최대 세 개까지 생성할 수 있습니다.
+* repair 수를 초과하는 연속 손실은 FEC만으로 완전 복구하기 어렵습니다.
+* 기본 CSV 실험은 로컬 손실 시뮬레이션이며, Linux WAN/netem 측정은 `experiments/long_run_netem.py`로 별도 수행합니다.
+* stable congestion controller는 우선순위 shed/pacing 결정을 제공하지만 production-grade congestion control은 아닙니다.
+* QUIC DATAGRAM 통합, full Reed-Solomon/RaptorQ 스타일 FEC, 대규모 WAN 검증은 향후 과제입니다.
 
 ---
 

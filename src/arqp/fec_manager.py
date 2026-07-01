@@ -24,6 +24,8 @@ MAX_FEC_OVERHEAD = 0.25
 FINAL_LOSS_RECOVERY_MULTIPLIER = 2.0
 MAX_JITTER_LOSS_BONUS = 0.10
 LOSS_DECAY_FACTOR = 0.90
+FEC_PROFILE_BALANCED = "balanced"
+FEC_PROFILE_STRONG = "strong"
 
 
 @dataclass(frozen=True, slots=True)
@@ -36,7 +38,7 @@ class FECPolicy:
     max_overhead: float = MAX_FEC_OVERHEAD
 
 
-FEC_POLICIES: dict[Priority, FECPolicy] = {
+BALANCED_FEC_POLICIES: dict[Priority, FECPolicy] = {
     Priority.R3_CRITICAL: FECPolicy(False, 4),
     Priority.R2_PROTECTED: FECPolicy(
         True,
@@ -49,6 +51,35 @@ FEC_POLICIES: dict[Priority, FECPolicy] = {
     Priority.R0_DISPOSABLE: FECPolicy(False, 0),
 }
 
+STRONG_FEC_POLICIES: dict[Priority, FECPolicy] = {
+    Priority.R3_CRITICAL: FECPolicy(False, 4),
+    Priority.R2_PROTECTED: FECPolicy(
+        True,
+        4,
+        loss_threshold=0.01,
+        min_repair_count=1,
+        max_overhead=0.75,
+    ),
+    Priority.R1_FRESH: FECPolicy(
+        True,
+        3,
+        loss_threshold=0.03,
+        min_repair_count=1,
+        max_overhead=0.50,
+    ),
+    Priority.R0_DISPOSABLE: FECPolicy(False, 0),
+}
+
+FEC_PROFILES: dict[str, dict[Priority, FECPolicy]] = {
+    FEC_PROFILE_BALANCED: BALANCED_FEC_POLICIES,
+    FEC_PROFILE_STRONG: STRONG_FEC_POLICIES,
+}
+FEC_POLICIES = BALANCED_FEC_POLICIES
+
+
+def fec_profile_names() -> tuple[str, ...]:
+    return tuple(sorted(FEC_PROFILES))
+
 
 class FECGroupManager:
     def __init__(
@@ -57,11 +88,17 @@ class FECGroupManager:
         loss_rate: float = 0.0,
         safety_factor: float = FEC_SAFETY_FACTOR,
         debug: bool = False,
+        profile: str = FEC_PROFILE_BALANCED,
     ) -> None:
+        if profile not in FEC_PROFILES:
+            allowed = ", ".join(fec_profile_names())
+            raise ValueError(f"unknown FEC profile {profile!r}; expected one of: {allowed}")
         self.connection_id = connection_id
         self.loss_rate = loss_rate
         self.safety_factor = safety_factor
         self.debug = debug
+        self.profile = profile
+        self._policies = FEC_PROFILES[profile]
         self.groups: dict[FECGroupKey, list[Packet]] = defaultdict(list)
         self._next_group_id: dict[Priority, int] = defaultdict(lambda: 1)
         self.loss_rate_by_priority: dict[Priority, float] = {}
@@ -270,9 +307,8 @@ class FECGroupManager:
             self.groups[key] = valid
         return valid
 
-    @staticmethod
-    def policy(priority: Priority) -> FECPolicy:
-        return FEC_POLICIES[priority]
+    def policy(self, priority: Priority) -> FECPolicy:
+        return self._policies[priority]
 
     def _fec_enabled(self, priority: Priority, loss_rate: float) -> bool:
         policy = self.policy(priority)

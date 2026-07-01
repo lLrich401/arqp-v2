@@ -100,6 +100,7 @@ ARQP-v2 does not claim to be better than TCP in all cases. It focuses on realtim
 * HELLO preflight handshake with version, security-mode, and direction validation
 * Priority-based packet classes: `R3_CRITICAL`, `R2_PROTECTED`, `R1_FRESH`, `R0_DISPOSABLE`
 * `R2_PROTECTED` weighted parity FEC recovery
+* Optional `strong` FEC profile for heavier burst-loss experiments
 * Priority-isolated FEC groups
 * FEC group key: `(priority, fec_group_id)`
 * FEC payload length metadata
@@ -108,6 +109,7 @@ ARQP-v2 does not claim to be better than TCP in all cases. It focuses on realtim
 * Binary payload preservation, including payloads ending in `\x00`
 * Pending NACK window: `max(20ms, smoothed_rtt_ms * 0.5)`
 * NACK cancellation after successful FEC recovery
+* Stable congestion decision helper with priority shedding and pacing hints
 * Deadline-aware retransmission skip for packets that can no longer arrive in time
 * Recovered DATA delivery into the application receive path
 * Batch receive API: `recv_many(max_packets=64)`
@@ -122,6 +124,9 @@ ARQP-v2 does not claim to be better than TCP in all cases. It focuses on realtim
 * UDP baseline experiment
 * TCP baseline experiment
 * Local packet and connection loopback benchmarks
+* Async multi-client echo server example
+* Long-run WAN/netem measurement harness
+* Paper-style performance report generator
 * Parallel drop-rate experiment execution with `--jobs`
 * CSV result generation
 * PNG graph generation
@@ -191,6 +196,12 @@ Start a server:
 
 ```powershell
 python examples/server.py --security hmac --host 127.0.0.1 --port 19007
+```
+
+Or start the asyncio multi-client server:
+
+```powershell
+python examples/async_server.py --security hmac --host 127.0.0.1 --port 19007 --fec-profile strong --congestion-control
 ```
 
 Start a client with one manual `R2_PROTECTED` DATA drop:
@@ -266,6 +277,20 @@ Generate benchmark evidence:
 ```powershell
 python experiments/arqp_benchmark.py --mode all --count 1000 --payload-size 128 --json --output results/benchmark.json
 ```
+
+Generate a report-style performance summary:
+
+```powershell
+python experiments/generate_report.py --summary results/summary.csv --benchmark results/benchmark.json --output docs/performance_report.md
+```
+
+Run a Linux WAN/netem measurement against a local echo server:
+
+```bash
+python experiments/long_run_netem.py --profile random_5 --interface eth0 --apply-netem --start-local-server --duration-sec 600 --pps 20 --results-dir results/wan
+```
+
+Use `--dry-run` first to print the `tc netem` commands without applying them.
 
 Update the English and Korean README result tables from `results/summary.csv`:
 
@@ -394,7 +419,7 @@ The expected research result is not zero overhead.
 
 ARQP-v2 spends additional bandwidth to improve important packet delivery. The experiment checks whether that cost reduces final loss compared with plain UDP.
 
-FEC repair packets include per-shard sequence metadata, so a trailing missing R2 shard can be inferred even when no later DATA packet creates a normal sequence gap. R2 uses adaptive weighted parity repairs: zero or very low estimated loss can skip repair shards to reduce overhead, while higher estimated loss emits repairs and can recover up to two missing shards per group when both repairs arrive. Longer consecutive loss ranges can still exceed FEC capacity, so performance evaluation should use `true_final_loss_rate` together with `critical_delivery_rate`.
+FEC repair packets include per-shard sequence metadata, so a trailing missing R2 shard can be inferred even when no later DATA packet creates a normal sequence gap. R2 uses adaptive weighted parity repairs: zero or very low estimated loss can skip repair shards to reduce overhead, while higher estimated loss emits repairs and can recover up to the available repair count when enough repairs arrive. The published CSV results use the default `balanced` profile; the optional `strong` profile is for heavier loss experiments. Longer consecutive loss ranges can still exceed FEC capacity, so performance evaluation should use `true_final_loss_rate` together with `critical_delivery_rate`.
 
 Summary:
 
@@ -422,16 +447,15 @@ See `docs/limitations.md`.
 
 Short version:
 
-* R2 FEC can recover up to two lost DATA shards per group when enabled and both repair packets arrive.
-* Multiple losses beyond available repair count are not fully recoverable by the current FEC scheme.
+* The default `balanced` R2 FEC profile can recover up to two lost DATA shards per group when enough repair packets arrive.
+* The optional `strong` FEC profile can emit up to three R2 repair shards for heavier loss experiments.
+* Multiple losses beyond available repair count are not fully recoverable by FEC alone.
 * High drop-rate environments reduce recovery effectiveness.
-* Experiments use local packet loss simulation.
+* Default CSV experiments use local packet loss simulation; `experiments/long_run_netem.py` is available for Linux WAN/netem evidence.
 * This is a research prototype, not a production transport.
-* Production-grade congestion control is not fully implemented.
+* The stable congestion controller provides priority shedding and pacing decisions, but it is not production-grade congestion control.
 * QUIC DATAGRAM integration is future work.
-* Larger Reed-Solomon, RaptorQ, or other advanced FEC schemes are future work.
-* Large-scale multi-client validation is future work.
-* Real wide-area network deployment testing is future work.
+* Full Reed-Solomon/RaptorQ-style coding, connection migration, and very large multi-client WAN validation remain future work.
 
 These limitations are intentional research boundaries, not hidden assumptions.
 
@@ -462,7 +486,7 @@ pytest
 Expected result:
 
 ```text
-106 passed
+115 passed
 ```
 
 ---
@@ -476,6 +500,8 @@ Before publishing or submitting the project, verify:
 * `python -m build` succeeds
 * wheel install/import smoke check succeeds
 * `python experiments/arqp_benchmark.py --mode all --count 1000 --payload-size 128 --json --output results/benchmark.json` runs
+* `python experiments/generate_report.py --summary results/summary.csv --benchmark results/benchmark.json --output docs/performance_report.md` runs
+* `python experiments/long_run_netem.py --profile random_5 --interface eth0 --dry-run --results-dir results/wan` runs
 * benchmark smoke tests cover packet encode/decode and in-memory loopback paths
 * `python experiments/run_all_experiments.py --security aead --trials 300 --deadline-ms 100 --drop-rates 0.0 0.05 0.1 0.2 0.3 0.4 0.5 0.6 0.7 0.8 --results-dir results` runs
 * `python experiments/run_all_experiments.py --security aead --trials 300 --deadline-ms 100 --drop-rates 0.0 0.05 0.1 0.2 0.3 0.4 0.5 0.6 0.7 0.8 --results-dir results --jobs 4` runs

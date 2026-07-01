@@ -1,6 +1,8 @@
+import pytest
+
 from arqp import Packet, PacketType, Priority
 from arqp.fec import FECGroupKey, build_xor_repair, decode_repair_payload, encode_repair_payload
-from arqp.fec_manager import FECGroupManager
+from arqp.fec_manager import FECGroupManager, fec_profile_names
 from arqp.types import NetworkMetrics
 
 
@@ -254,3 +256,41 @@ def test_adaptive_fec_loss_estimate_decays_when_loss_drops():
     effective = manager.update_from_metrics(metrics)
 
     assert effective == 0.45
+
+
+def test_strong_fec_profile_emits_three_r2_repairs_at_high_loss():
+    manager = FECGroupManager(123, loss_rate=0.70, profile="strong")
+    packets = [make_data(Priority.R2_PROTECTED, i + 1, f"r2-{i}".encode()) for i in range(4)]
+
+    for packet in packets:
+        key = manager.add_packet(packet)
+
+    assert key is not None
+    repairs = manager.build_repair_packets(Priority.R2_PROTECTED, key.group_id)
+    assert len(repairs) == 3
+    assert repairs[-1].fec_m == 3
+
+
+def test_strong_fec_profile_recovers_three_missing_r2_packets():
+    manager = FECGroupManager(123, loss_rate=0.70, profile="strong")
+    payloads = [b"alpha", b"bravo", b"charlie", b"delta"]
+    packets = [make_data(Priority.R2_PROTECTED, i + 1, payload) for i, payload in enumerate(payloads)]
+
+    for packet in packets:
+        key = manager.add_packet(packet)
+
+    assert key is not None
+    repairs = manager.build_repair_packets(Priority.R2_PROTECTED, key.group_id)
+    recovered = manager.try_recover_missing_packets(key, [packets[0]], repairs)
+
+    assert recovered == {
+        1: payloads[1],
+        2: payloads[2],
+        3: payloads[3],
+    }
+
+
+def test_invalid_fec_profile_is_rejected():
+    assert fec_profile_names() == ("balanced", "strong")
+    with pytest.raises(ValueError, match="unknown FEC profile"):
+        FECGroupManager(123, profile="unknown")
