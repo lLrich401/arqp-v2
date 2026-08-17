@@ -6,6 +6,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from arqp import ARQPConnection, Priority, SecurityMode
+from arqp.loss_estimator import LOSS_ESTIMATOR_MODES, LOSS_ESTIMATOR_ORACLE
 from arqp.security import CLIENT_TO_SERVER, SERVER_TO_CLIENT
 from arqp.transport.lossy import LossyTransport
 from arqp.transport.udp import UDPTransport
@@ -30,6 +31,18 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--drop-rate", type=float, default=0.0)
     parser.add_argument("--drop-data-seq", type=int, action="append", default=[])
     parser.add_argument("--drop-fec", action="store_true")
+    parser.add_argument(
+        "--loss-estimator",
+        choices=list(LOSS_ESTIMATOR_MODES),
+        default=LOSS_ESTIMATOR_ORACLE,
+        help="oracle (demo default) assumes --assumed-loss-rate so FEC is emitted immediately",
+    )
+    parser.add_argument(
+        "--assumed-loss-rate",
+        type=float,
+        default=0.05,
+        help="loss rate reported by the oracle estimator in this demo",
+    )
     return parser.parse_args()
 
 
@@ -45,6 +58,8 @@ def main() -> None:
         tx_direction_id=CLIENT_TO_SERVER,
         rx_direction_id=SERVER_TO_CLIENT,
         fec_debug_side="client",
+        loss_estimator_mode=args.loss_estimator,
+        oracle_loss_rate=max(args.drop_rate, args.assumed_loss_rate),
     )
     conn.transport = LossyTransport(
         udp,
@@ -55,8 +70,6 @@ def main() -> None:
         security_mode=conn.security_mode,
         direction_id=CLIENT_TO_SERVER,
     )
-    if args.drop_rate > 0.0 or args.drop_data_seq or args.drop_fec:
-        conn.metrics.metrics.loss_rate = max(args.drop_rate, 0.05)
     print(f"security={conn.security_mode.name}")
     hello_seq = conn.send_hello()
     print(f"sent hello seq={hello_seq}")

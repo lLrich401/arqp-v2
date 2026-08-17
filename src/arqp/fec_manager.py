@@ -164,7 +164,7 @@ class FECGroupManager:
         return max(observed, self.loss_rate_by_priority.get(priority, self.loss_rate))
 
     def adaptive_loss_rate(self, metrics: NetworkMetrics) -> float:
-        observed = max(metrics.loss_rate, metrics.raw_loss_rate)
+        observed = max(metrics.loss_rate, metrics.raw_loss_rate, metrics.estimated_loss_rate)
         if metrics.final_loss_rate > 0:
             observed = max(observed, metrics.final_loss_rate * FINAL_LOSS_RECOVERY_MULTIPLIER)
         if metrics.smoothed_rtt_ms > 0 and metrics.jitter_ms > metrics.smoothed_rtt_ms:

@@ -6,18 +6,18 @@ import warnings
 from collections import defaultdict, deque
 from collections.abc import Callable
 from dataclasses import dataclass
-from ipaddress import ip_address
 
 from cryptography.exceptions import InvalidTag
 
 from .congestion import CongestionDecision, StableCongestionController, classify_congestion
 from .constants import DEFAULT_SECRET_KEY, MAX_PACKET_SIZE, VERSION, CongestionState, PacketType, Priority
-from .fec import FECGroupKey, decode_repair_payload_metadata
+from .fec import FECGroupKey, RepairShardMeta, decode_repair_payload_metadata, decode_repair_payload_shards
 from .fec_manager import FECGroupManager
+from .loss_estimator import LOSS_ESTIMATOR_ONLINE, LossEstimator
 from .metrics import MetricsTracker
 from .packet import Packet, decode_packet, encode_packet, now_ms_epoch
 from .reliability import ReceiveWindow, default_policy
-from .security import CLIENT_TO_SERVER, SERVER_TO_CLIENT, SecurityMode, load_shared_key
+from .security import CLIENT_TO_SERVER, SERVER_TO_CLIENT, SecurityMode, is_loopback_host, load_shared_key
 from .transport.base import Address, Transport
 
 FEC_GROUP_K = 4
@@ -113,6 +113,9 @@ class ARQPConnection:
         fec_profile: str = "balanced",
         congestion_control: bool = False,
         congestion_controller: StableCongestionController | None = None,
+        loss_estimator: LossEstimator | None = None,
+        loss_estimator_mode: str = LOSS_ESTIMATOR_ONLINE,
+        oracle_loss_rate: float = 0.0,
     ) -> None:
         self.transport = transport
         self.peer = peer
@@ -142,6 +145,11 @@ class ARQPConnection:
         self.received_data_priorities: dict[int, Priority] = {}
         self.acked_data_seqs: set[int] = set()
         self.metrics = MetricsTracker()
+        self.loss_estimator = (
+            loss_estimator
+            if loss_estimator is not None
+            else LossEstimator(mode=loss_estimator_mode, oracle_loss_rate=oracle_loss_rate)
+        )
         self.nack_limiter = NackLimiter()
         self.sent_cache: dict[int, Packet] = {}
         self._sent_cache_order: deque[int] = deque()
@@ -165,6 +173,8 @@ class ARQPConnection:
         self.nacked_data_seqs: set[int] = set()
         self.recovered_payloads: dict[int, bytes] = {}
         self.recovered_data_seqs: set[int] = set()
+        self.recovered_packets_by_seq: dict[int, Packet] = {}
+        self.late_recovered_data_seqs: set[int] = set()
         self._app_queue: deque[tuple[Packet, Address]] = deque()
         self._debug_queue: list[str] = []
         self._recv_handlers: dict[PacketType, Callable[[Packet, Address], bool]] = {
@@ -198,9 +208,9 @@ class ARQPConnection:
             deadline_ms=policy.deadline_ms,
             sent_at_ms=now_ms_epoch(),
         )
+        self.metrics.metrics.estimated_loss_rate = self.loss_estimator.estimate
         self.fec_manager.update_from_metrics(self.metrics.metrics, priority)
         fec_key = self.fec_manager.add_packet(packet)
-
         self.next_seq += 1
         self._send_packet(packet, self.peer)
         if fec_key is not None and self.fec_manager.should_emit_repair(priority, fec_key.group_id, self.metrics.metrics):
@@ -345,13 +355,7 @@ class ARQPConnection:
         if self.security_mode != SecurityMode.NONE or self.allow_insecure_remote:
             return True
         host, _port = addr
-        if host == "localhost":
-            return True
-        try:
-            parsed = ip_address(host)
-        except ValueError:
-            return True
-        return parsed.is_loopback or parsed.is_unspecified
+        return is_loopback_host(host)
 
     def _accept_incoming_packet(self, packet: Packet, addr: Address) -> bool:
         if not self._is_allowed_none_peer(addr):
@@ -387,8 +391,11 @@ class ARQPConnection:
         now = now_ms_epoch()
         if packet.is_expired(now):
             self._debug_loss(f"expired-data seq={packet.seq} action=drop")
+            self.metrics.on_delivery_outcome(on_time=False)
             return False
 
+        self.metrics.on_delivery_outcome(on_time=True)
+        self.loss_estimator.observe_delivered()
         self.nack_limiter.clear(packet.seq)
         if packet.seq in self.nacked_data_seqs:
             self.nacked_data_seqs.remove(packet.seq)
@@ -397,11 +404,13 @@ class ARQPConnection:
         if self._should_ack_data(packet):
             self._send_data_ack(packet.seq, addr)
 
-        if not self._is_nack_recovery_target(packet.priority):
+        if not self._is_gap_detection_target(packet.priority):
             return True
 
         missing = self.data_recv_window.mark_received(packet.seq)
         missing = self._filter_nackable_missing(missing, packet)
+        if packet.fec_group_id > 0 and self._is_nack_recovery_target(packet.priority):
+            missing = self._merge_ungrouped_pending_nacks(missing, packet)
         if missing:
             key: FECGroupKey | None = None
             if packet.fec_group_id > 0:
@@ -419,6 +428,7 @@ class ARQPConnection:
             ]
             if new_missing:
                 self.metrics.on_raw_loss_detected(len(new_missing))
+                self.loss_estimator.observe_sequence_gap(len(new_missing))
             self._debug_loss(f"loss-detect type=DATA missing={missing}")
             for seq in missing:
                 self._queue_pending_nack(seq, packet.priority, addr, key)
@@ -459,6 +469,7 @@ class ARQPConnection:
         old = self.sent_cache.pop(ack_seq, None)
         if old:
             self.metrics.on_rtt_sample(now_ms_epoch() - old.sent_at_ms)
+            self.loss_estimator.observe_delivered()
         return True
 
     def _handle_nack(self, packet: Packet, addr: Address) -> bool:
@@ -468,7 +479,10 @@ class ARQPConnection:
         if ranges is None:
             return True
         now = now_ms_epoch()
-        for seq in self._iter_nack_ranges(ranges):
+        nacked_seqs = self._iter_nack_ranges(ranges)
+        if nacked_seqs:
+            self.loss_estimator.observe_nack(len(nacked_seqs))
+        for seq in nacked_seqs:
             old = self.sent_cache.get(seq)
             if old and self._can_retransmit_before_deadline(old, now):
                 self.metrics.metrics.retransmitted_packets += 1
@@ -548,16 +562,48 @@ class ARQPConnection:
     def _is_nack_recovery_target(self, priority: Priority) -> bool:
         return priority in {Priority.R2_PROTECTED, Priority.R3_CRITICAL}
 
+    def _is_gap_detection_target(self, priority: Priority) -> bool:
+        """Whether an arriving packet may reveal a repairable sequence gap.
+
+        Gap detection is priority-agnostic above R0 because the receiver cannot
+        know the priority of a packet it never saw. Repair eligibility is
+        enforced by the sender, which only retransmits cached (R2/R3) packets.
+        """
+        return priority != Priority.R0_DISPOSABLE
+
     def _filter_nackable_missing(self, missing: list[int], current_packet: Packet) -> list[int]:
         filtered: list[int] = []
         for seq in missing:
             priority = self.received_data_priorities.get(seq)
             if priority is not None:
                 continue
-            if current_packet.priority == Priority.R2_PROTECTED and not self._fec_group_has_index_gap(current_packet):
+            # FEC index gaps are only meaningful when the packet carries group
+            # metadata. Without it (FEC currently inactive) fall back to plain
+            # sequence-gap detection so loss can still bootstrap NACK recovery.
+            if (
+                current_packet.priority == Priority.R2_PROTECTED
+                and current_packet.fec_group_id > 0
+                and not self._fec_group_has_index_gap(current_packet)
+            ):
                 continue
             filtered.append(seq)
         return filtered
+
+    def _merge_ungrouped_pending_nacks(self, missing: list[int], current_packet: Packet) -> list[int]:
+        """Re-attach earlier gaps that were detected before FEC metadata arrived.
+
+        A gap can be observed while a non-FEC packet is being processed. When a
+        later packet reveals the FEC group, those pending sequences must be
+        offered to the group so FEC recovery can still claim them.
+        """
+        candidates = [
+            seq
+            for seq, pending in self.pending_nacks.items()
+            if pending.fec_key is None and seq < current_packet.seq and seq not in missing
+        ]
+        if not candidates:
+            return missing
+        return sorted(set(missing) | set(candidates))
 
     def _record_received_fec_data(self, packet: Packet, emit_debug: bool = True) -> int | None:
         if packet.packet_type != PacketType.DATA or packet.fec_group_id <= 0 or packet.fec_k <= 0:
@@ -619,17 +665,31 @@ class ARQPConnection:
             return
 
         seqs = self._fec_repair_seqs(key)
+        shards = self._fec_repair_shards(key)
         fallback_seqs = iter(missing_seqs)
+        now = now_ms_epoch()
         for missing_index in sorted(recovered_by_index):
             recovered = recovered_by_index[missing_index]
             missing_seq = seqs[missing_index] if seqs is not None and missing_index < len(seqs) else next(fallback_seqs)
+            shard = shards[missing_index] if shards is not None and missing_index < len(shards) else None
             self.recovered_payloads[missing_seq] = recovered
-            self._enqueue_recovered_data(key, missing_seq, recovered, repairs[0], missing_index)
-            self.metrics.on_loss_recovered()
-            self._debug_loss(
-                f"recover-success priority={key.priority.name} group={key.group_id} "
-                f"missing_seq={missing_seq} payload={recovered!r}"
-            )
+            late = shard is not None and shard.is_expired(now)
+            self._enqueue_recovered_data(key, missing_seq, recovered, repairs[0], missing_index, shard, late)
+            if late:
+                self.late_recovered_data_seqs.add(missing_seq)
+                self.metrics.on_late_recovery()
+                self._debug_loss(
+                    f"recover-late priority={key.priority.name} group={key.group_id} "
+                    f"missing_seq={missing_seq} sent_at_ms={shard.sent_at_ms if shard else 0} "
+                    f"deadline_ms={shard.deadline_ms if shard else 0}"
+                )
+            else:
+                self.metrics.on_loss_recovered()
+                self.loss_estimator.observe_fec_recovery()
+                self._debug_loss(
+                    f"recover-success priority={key.priority.name} group={key.group_id} "
+                    f"missing_seq={missing_seq} payload={recovered!r}"
+                )
             self._cancel_pending_nack(missing_seq, "fec_recovered")
             self.nacked_data_seqs.discard(missing_seq)
             for seq in list(self.nack_limiter.last_sent_ms):
@@ -643,6 +703,19 @@ class ARQPConnection:
             if seqs is not None:
                 return seqs
         return None
+
+    def _fec_repair_shards(self, key: FECGroupKey) -> list[RepairShardMeta] | None:
+        """Return the richest available shard metadata for a FEC group."""
+        best: list[RepairShardMeta] | None = None
+        for repair in self.received_fec.get(key, []):
+            shards, _repair = decode_repair_payload_shards(repair.payload)
+            if shards is None:
+                continue
+            if any(shard.has_timing_metadata for shard in shards):
+                return shards
+            if best is None:
+                best = shards
+        return best
 
     def _queue_missing_from_fec_metadata(self, key: FECGroupKey, repair_packet: Packet, addr: Address) -> None:
         lengths, seqs, _repair = decode_repair_payload_metadata(repair_packet.payload)
@@ -681,6 +754,7 @@ class ARQPConnection:
 
         if new_missing:
             self.metrics.on_raw_loss_detected(len(new_missing))
+            self.loss_estimator.observe_sequence_gap(len(new_missing))
             self._debug_loss(f"loss-detect type=FEC missing={new_missing}")
             for seq in new_missing:
                 self._queue_pending_nack(seq, key.priority, addr, key)
@@ -692,13 +766,21 @@ class ARQPConnection:
         payload: bytes,
         repair_packet: Packet,
         fec_index: int | None = None,
+        shard: RepairShardMeta | None = None,
+        late: bool = False,
     ) -> None:
         if seq in self.recovered_data_seqs:
             return
         missing_index = self._missing_fec_index(key) if fec_index is None else fec_index
+        priority = key.priority
+        if shard is not None:
+            try:
+                priority = Priority(shard.priority)
+            except ValueError:
+                priority = key.priority
         packet = Packet(
             PacketType.DATA,
-            key.priority,
+            priority,
             self.connection_id,
             seq,
             payload,
@@ -706,16 +788,23 @@ class ARQPConnection:
             fec_index=missing_index,
             fec_k=repair_packet.fec_k,
             fec_m=repair_packet.fec_m,
-            sent_at_ms=now_ms_epoch(),
+            deadline_ms=shard.deadline_ms if shard is not None else 0,
+            sent_at_ms=shard.sent_at_ms if shard is not None and shard.has_timing_metadata else now_ms_epoch(),
         )
         self.recovered_data_seqs.add(seq)
-        self.received_data_priorities[seq] = key.priority
+        self.received_data_priorities[seq] = priority
         self._remember_data_seq(seq)
         if seq > self.highest_data_seq:
             self.highest_data_seq = seq
         self.data_recv_window.received.add(seq)
         self._record_received_fec_data(packet)
+        if late:
+            # A recovery that completes after the original deadline is not a
+            # realtime success, so it is never handed to the application.
+            self.recovered_packets_by_seq[seq] = packet
+            return
         self._send_data_ack(seq, self.peer if self.peer is not None else ("0.0.0.0", 0))
+        self.recovered_packets_by_seq[seq] = packet
         if self.peer is not None:
             self._app_queue.append((packet, self.peer))
 
@@ -734,7 +823,14 @@ class ARQPConnection:
     ) -> None:
         if seq in self.recovered_payloads:
             return
-        if seq in self.pending_nacks:
+        existing = self.pending_nacks.get(seq)
+        if existing is not None:
+            # A gap may be detected before the FEC repair packet arrives; when
+            # the group metadata shows up later, upgrade the pending entry so
+            # FEC recovery stays associated with the right group/priority.
+            if existing.fec_key is None and fec_key is not None:
+                existing.fec_key = fec_key
+                existing.priority = priority
             return
         now = now_ms_epoch()
         wait_ms = self._fec_wait_ms()
@@ -822,6 +918,12 @@ class ARQPConnection:
             self.acked_data_seqs = {seq for seq in self.acked_data_seqs if seq > stale_cutoff}
             self.nacked_data_seqs = {seq for seq in self.nacked_data_seqs if seq > stale_cutoff}
             self.recovered_data_seqs = {seq for seq in self.recovered_data_seqs if seq > stale_cutoff}
+            self.late_recovered_data_seqs = {seq for seq in self.late_recovered_data_seqs if seq > stale_cutoff}
+            self.recovered_packets_by_seq = {
+                seq: packet
+                for seq, packet in self.recovered_packets_by_seq.items()
+                if seq > stale_cutoff
+            }
             self.recovered_payloads = {
                 seq: payload
                 for seq, payload in self.recovered_payloads.items()
