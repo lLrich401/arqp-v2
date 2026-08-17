@@ -91,6 +91,24 @@ class MetricsTracker:
         self.metrics.unrecovered_data_count += count
         self._recompute_loss_rates()
 
+    def on_delivery_outcome(self, on_time: bool, count: int = 1) -> None:
+        """Record whether a delivered DATA packet met its deadline."""
+        if count <= 0:
+            return
+        if on_time:
+            self.metrics.on_time_data_packets += count
+        else:
+            self.metrics.late_data_packets += count
+        self._recompute_realtime_rates()
+
+    def on_late_recovery(self, count: int = 1) -> None:
+        """Record a FEC/NACK recovery that completed after the deadline."""
+        if count <= 0:
+            return
+        self.metrics.late_recovered_data_count += count
+        self.metrics.late_data_packets += count
+        self._recompute_realtime_rates()
+
     def on_retransmission_recovered(self, count: int = 1) -> None:
         if count <= 0:
             return
@@ -111,6 +129,40 @@ class MetricsTracker:
         self.metrics.recovered_loss_rate = self.metrics.recovered_data_count / detected if detected > 0 else 0.0
         self.metrics.final_loss_rate = self.metrics.unrecovered_data_count / expected if expected > 0 else 0.0
         self.metrics.loss_rate = self.metrics.raw_loss_rate
+        self._recompute_realtime_rates()
+
+    def _recompute_realtime_rates(self) -> None:
+        """Recompute deadline-aware realtime rates.
+
+        ``on_time_delivery_rate`` and ``late_delivery_rate`` are relative to all
+        expected DATA packets, so ``on_time + late + loss == 1`` when the
+        expected count is known. ``realtime_success_rate`` is the fraction of
+        expected packets that arrived before their deadline, i.e. it equals
+        ``on_time_delivery_rate``. ``deadline_miss_rate`` keeps its historical
+        meaning: late deliveries divided by expected packets.
+        """
+        expected = self.metrics.expected_data_packets
+        on_time = self.metrics.on_time_data_packets
+        late = self.metrics.late_data_packets
+        denominator = expected if expected > 0 else on_time + late
+        if denominator <= 0:
+            self.metrics.on_time_delivery_rate = 0.0
+            self.metrics.late_delivery_rate = 0.0
+            self.metrics.realtime_success_rate = 0.0
+            self.metrics.deadline_miss_rate = 0.0
+            return
+        self.metrics.on_time_delivery_rate = on_time / denominator
+        self.metrics.late_delivery_rate = late / denominator
+        self.metrics.realtime_success_rate = on_time / denominator
+        self.metrics.deadline_miss_rate = late / denominator
+
+    def delivery_loss_rate(self) -> float:
+        """Fraction of expected DATA packets that never arrived at all."""
+        expected = self.metrics.expected_data_packets
+        if expected <= 0:
+            return 0.0
+        delivered = self.metrics.on_time_data_packets + self.metrics.late_data_packets
+        return max(0.0, 1.0 - delivered / expected)
 
     def overhead_ratio(self) -> float:
         total = self.metrics.payload_bytes + self.metrics.overhead_bytes

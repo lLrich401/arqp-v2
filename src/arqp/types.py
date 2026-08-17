@@ -17,10 +17,15 @@ class NetworkMetrics:
     smoothed_rtt_ms: float = 50.0
     jitter_ms: float = 0.0
     loss_rate: float = 0.0
+    estimated_loss_rate: float = 0.0
     raw_loss_rate: float = 0.0
     recovered_loss_rate: float = 0.0
     final_loss_rate: float = 0.0
     nack_rate: float = 0.0
+    on_time_delivery_rate: float = 0.0
+    late_delivery_rate: float = 0.0
+    realtime_success_rate: float = 0.0
+    deadline_miss_rate: float = 0.0
     sent_packets: int = 0
     received_packets: int = 0
     wire_received_packets: int = 0
@@ -45,5 +50,8 @@ class NetworkMetrics:
     final_loss_events: int = 0
     recovery_success_count: int = 0
     recovery_fail_count: int = 0
+    on_time_data_packets: int = 0
+    late_data_packets: int = 0
+    late_recovered_data_count: int = 0
     payload_bytes: int = 0
     overhead_bytes: int = 0

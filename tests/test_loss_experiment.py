@@ -36,7 +36,10 @@ def test_loss_experiment_drop_rate_creates_detected_data_loss():
 def test_loss_experiment_reports_data_and_control_counters():
     run_trial = load_run_trial()
     row = run_trial(0.0, SecurityMode.HMAC, seed=0)
-    control_row = run_trial(0.05, SecurityMode.HMAC, seed=0)
+    # The online estimator starts at zero, so a 5% run with this seed may see no
+    # loss at all and emit no control traffic. The oracle estimator is the
+    # explicit comparison mode that guarantees adaptive FEC is exercised here.
+    control_row = run_trial(0.05, SecurityMode.HMAC, seed=0, loss_estimator="oracle")
 
     assert row["sent_data_packets"] > 0
     assert control_row["sent_control_packets"] > 0

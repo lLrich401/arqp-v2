@@ -26,6 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from common import DEFAULT_DEADLINE_MS, effective_deadline_ms
 
 from arqp import ARQPConnection, PacketType, Priority, SecurityMode
+from arqp.loss_estimator import LOSS_ESTIMATOR_MODES, LOSS_ESTIMATOR_ONLINE
 from arqp.security import CLIENT_TO_SERVER, SERVER_TO_CLIENT
 from arqp.transport.udp import UDPTransport
 
@@ -182,8 +183,9 @@ def run_wan_client(args: argparse.Namespace) -> dict[str, float | int | str]:
         tx_direction_id=CLIENT_TO_SERVER,
         rx_direction_id=SERVER_TO_CLIENT,
         fec_profile=args.fec_profile,
+        loss_estimator_mode=args.loss_estimator,
+        oracle_loss_rate=max(args.assumed_loss_rate, 0.0),
     )
-    conn.metrics.metrics.loss_rate = max(args.assumed_loss_rate, 0.0)
     conn.send_hello()
 
     interval_sec = 1.0 / max(1.0, args.pps)
@@ -253,7 +255,18 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--drain-sec", type=float, default=5.0)
     parser.add_argument("--pps", type=float, default=20.0)
     parser.add_argument("--deadline-ms", type=float, default=DEFAULT_DEADLINE_MS)
-    parser.add_argument("--assumed-loss-rate", type=float, default=0.05)
+    parser.add_argument(
+        "--loss-estimator",
+        choices=list(LOSS_ESTIMATOR_MODES),
+        default=LOSS_ESTIMATOR_ONLINE,
+        help="online (default) learns from observations; oracle uses --assumed-loss-rate",
+    )
+    parser.add_argument(
+        "--assumed-loss-rate",
+        type=float,
+        default=0.05,
+        help="loss rate used only when --loss-estimator oracle is selected",
+    )
     parser.add_argument("--recv-timeout-ms", type=float, default=20.0)
     parser.add_argument("--results-dir", default="results/wan")
     return parser.parse_args()

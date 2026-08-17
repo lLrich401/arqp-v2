@@ -9,13 +9,20 @@ from .packet import Packet
 
 FEC_REPAIR_MAGIC_V1 = b"FX"
 FEC_REPAIR_MAGIC_V2 = b"F2"
-FEC_REPAIR_MAGIC = FEC_REPAIR_MAGIC_V2
+FEC_REPAIR_MAGIC_V3 = b"F3"
+FEC_REPAIR_MAGIC = FEC_REPAIR_MAGIC_V3
+FEC_REPAIR_MAGICS = (FEC_REPAIR_MAGIC_V1, FEC_REPAIR_MAGIC_V2, FEC_REPAIR_MAGIC_V3)
 FEC_REPAIR_HEADER = "!2sB"
 FEC_LENGTH_FORMAT = "!H"
 FEC_SEQ_FORMAT = "!I"
+# v3 shard record: payload_len(2), seq(4), sent_at_ms(8), deadline_ms(2), priority(1)
+FEC_SHARD_V3_FORMAT = "!HIQHB"
 FEC_REPAIR_HEADER_STRUCT = struct.Struct(FEC_REPAIR_HEADER)
 FEC_LENGTH_STRUCT = struct.Struct(FEC_LENGTH_FORMAT)
 FEC_SEQ_STRUCT = struct.Struct(FEC_SEQ_FORMAT)
+FEC_SHARD_V3_STRUCT = struct.Struct(FEC_SHARD_V3_FORMAT)
+UINT64_MAX = 0xFFFFFFFFFFFFFFFF
+UINT16_MAX = 0xFFFF
 GF_POLY = 0x11D
 GF_SIZE = 256
 GF_ORDER = GF_SIZE - 1
@@ -49,6 +56,32 @@ class FECBlock:
 class FECGroupKey:
     priority: Priority
     group_id: int
+
+
+@dataclass(frozen=True, slots=True)
+class RepairShardMeta:
+    """Per-shard metadata carried by a FEC repair packet.
+
+    ``sent_at_ms`` and ``deadline_ms`` are the values of the *original* DATA
+    packet, so a recovered packet can keep its original deadline semantics
+    instead of looking freshly sent.
+    """
+
+    index: int
+    seq: int
+    payload_len: int
+    sent_at_ms: int = 0
+    deadline_ms: int = 0
+    priority: int = int(Priority.R2_PROTECTED)
+
+    @property
+    def has_timing_metadata(self) -> bool:
+        return self.sent_at_ms > 0
+
+    def is_expired(self, now_ms: int) -> bool:
+        if self.deadline_ms <= 0 or self.sent_at_ms <= 0:
+            return False
+        return now_ms - self.sent_at_ms > self.deadline_ms
 
 
 def xor_bytes(chunks: list[bytes]) -> bytes:
@@ -144,11 +177,40 @@ def build_repair_for_packets(packets: list[Packet], repair_index: int = 0) -> by
     return build_weighted_repair([packet.payload for packet in packets], repair_index)
 
 
-def encode_repair_payload(packets: list[Packet], repair_index: int = 0) -> bytes:
+def encode_repair_payload(packets: list[Packet], repair_index: int = 0, version: int = 3) -> bytes:
+    """Encode a repair payload with per-shard metadata.
+
+    Version 3 (default) preserves each shard's original sequence, send time,
+    deadline and priority so recovered DATA keeps its original realtime
+    semantics. Versions 1 and 2 remain decodable for backward compatibility.
+    """
     repair = build_repair_for_packets(packets, repair_index)
+    if version == 3:
+        shards = b"".join(
+            FEC_SHARD_V3_STRUCT.pack(
+                len(packet.payload),
+                packet.seq,
+                _clamp_uint(packet.sent_at_ms, UINT64_MAX),
+                _clamp_uint(packet.deadline_ms, UINT16_MAX),
+                int(packet.priority),
+            )
+            for packet in packets
+        )
+        return FEC_REPAIR_HEADER_STRUCT.pack(FEC_REPAIR_MAGIC_V3, len(packets)) + shards + repair
+
     lengths = b"".join(FEC_LENGTH_STRUCT.pack(len(packet.payload)) for packet in packets)
+    if version == 1:
+        return FEC_REPAIR_HEADER_STRUCT.pack(FEC_REPAIR_MAGIC_V1, len(packets)) + lengths + repair
+    if version != 2:
+        raise ValueError(f"unsupported FEC repair metadata version: {version}")
     seqs = b"".join(FEC_SEQ_STRUCT.pack(packet.seq) for packet in packets)
-    return FEC_REPAIR_HEADER_STRUCT.pack(FEC_REPAIR_MAGIC, len(packets)) + lengths + seqs + repair
+    return FEC_REPAIR_HEADER_STRUCT.pack(FEC_REPAIR_MAGIC_V2, len(packets)) + lengths + seqs + repair
+
+
+def _clamp_uint(value: int, max_value: int) -> int:
+    if not isinstance(value, int) or value < 0:
+        return 0
+    return min(value, max_value)
 
 
 def decode_repair_payload(payload: bytes) -> tuple[list[int] | None, bytes]:
@@ -156,13 +218,66 @@ def decode_repair_payload(payload: bytes) -> tuple[list[int] | None, bytes]:
     return lengths, repair
 
 
+def decode_repair_payload_shards(payload: bytes) -> tuple[list[RepairShardMeta] | None, bytes]:
+    """Decode repair metadata as shard records for v1/v2/v3 payloads."""
+    header_size = FEC_REPAIR_HEADER_STRUCT.size
+    if len(payload) < header_size:
+        return None, payload
+    magic, count = FEC_REPAIR_HEADER_STRUCT.unpack(payload[:header_size])
+    if magic not in FEC_REPAIR_MAGICS:
+        return None, payload
+
+    if magic == FEC_REPAIR_MAGIC_V3:
+        shard_size = FEC_SHARD_V3_STRUCT.size
+        if len(payload) < header_size + count * shard_size:
+            return None, payload
+        shards: list[RepairShardMeta] = []
+        for index in range(count):
+            (
+                payload_len,
+                seq,
+                sent_at_ms,
+                deadline_ms,
+                priority,
+            ) = FEC_SHARD_V3_STRUCT.unpack_from(payload, header_size + index * shard_size)
+            shards.append(
+                RepairShardMeta(
+                    index=index,
+                    seq=seq,
+                    payload_len=payload_len,
+                    sent_at_ms=sent_at_ms,
+                    deadline_ms=deadline_ms,
+                    priority=priority,
+                )
+            )
+        return shards, payload[header_size + count * shard_size:]
+
+    lengths, seqs, repair = decode_repair_payload_metadata(payload)
+    if lengths is None:
+        return None, repair
+    return [
+        RepairShardMeta(
+            index=index,
+            seq=seqs[index] if seqs is not None and index < len(seqs) else 0,
+            payload_len=lengths[index],
+        )
+        for index in range(len(lengths))
+    ], repair
+
+
 def decode_repair_payload_metadata(payload: bytes) -> tuple[list[int] | None, list[int] | None, bytes]:
     header_size = FEC_REPAIR_HEADER_STRUCT.size
     if len(payload) < header_size:
         return None, None, payload
     magic, count = FEC_REPAIR_HEADER_STRUCT.unpack(payload[:header_size])
-    if magic not in {FEC_REPAIR_MAGIC_V1, FEC_REPAIR_MAGIC_V2}:
+    if magic not in FEC_REPAIR_MAGICS:
         return None, None, payload
+
+    if magic == FEC_REPAIR_MAGIC_V3:
+        shards, repair = decode_repair_payload_shards(payload)
+        if shards is None:
+            return None, None, payload
+        return [shard.payload_len for shard in shards], [shard.seq for shard in shards], repair
 
     lengths_size = count * FEC_LENGTH_STRUCT.size
     if len(payload) < header_size + lengths_size:

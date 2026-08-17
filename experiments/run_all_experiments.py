@@ -17,7 +17,7 @@ from common import (
     write_csv,
 )
 from run_loss_experiment import run_experiment as run_arqp_experiment
-from tcp_baseline import run_experiment as run_tcp_experiment
+from tcp_simulated_baseline import run_experiment as run_tcp_experiment
 from udp_baseline import run_experiment as run_udp_experiment
 
 from arqp import SecurityMode

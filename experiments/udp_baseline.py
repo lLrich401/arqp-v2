@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import random
 import sys
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
@@ -10,17 +11,26 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from common import (
     DEADLINE_FIELDS,
+    DEFAULT_BASE_DELAY_MS,
     DEFAULT_DEADLINE_MS,
     DEFAULT_DROP_RATES,
+    DEFAULT_JITTER_STD_MS,
     LOSS_MODEL_BURST,
     LOSS_MODEL_RANDOM,
     PAYLOADS,
     PRIORITY_NAMES,
     UDP_IP_HEADER_BYTES,
-    build_loss_model,
+    add_loss_model_arguments,
+    add_workload_arguments,
+    build_bidirectional_loss_model,
+    build_payloads,
+    build_priority_mix,
     deadline_metrics,
     is_critical_priority,
+    percentile,
+    priority_ratios_from_args,
     resolve_parallel_jobs,
+    simulated_latency_ms,
     write_csv,
 )
 
@@ -56,17 +66,13 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--loss-model", choices=[LOSS_MODEL_RANDOM, LOSS_MODEL_BURST], default=LOSS_MODEL_RANDOM)
     parser.add_argument("--burst-length", type=int, default=3)
     parser.add_argument("--deadline-ms", type=float, default=DEFAULT_DEADLINE_MS)
+    parser.add_argument("--base-delay-ms", type=float, default=DEFAULT_BASE_DELAY_MS)
+    parser.add_argument("--jitter-std-ms", type=float, default=DEFAULT_JITTER_STD_MS)
     parser.add_argument("--output", default="results/udp_results.csv")
     parser.add_argument("--jobs", type=int, default=0, help="parallel drop-rate jobs; 0 uses CPU/work auto")
+    add_loss_model_arguments(parser)
+    add_workload_arguments(parser)
     return parser.parse_args()
-
-
-def percentile(values: list[float], percentile_value: float) -> float:
-    if not values:
-        return 0.0
-    ordered = sorted(values)
-    index = min(len(ordered) - 1, max(0, int(round((len(ordered) - 1) * percentile_value))))
-    return ordered[index]
 
 
 def run_trial(
@@ -77,10 +83,24 @@ def run_trial(
     loss_model: str = LOSS_MODEL_RANDOM,
     burst_length: int = 3,
     deadline_ms: float = DEFAULT_DEADLINE_MS,
+    forward_loss_rate: float | None = None,
+    reverse_loss_rate: float = 0.0,
+    loss_all_types: bool = False,
+    base_delay_ms: float = DEFAULT_BASE_DELAY_MS,
+    jitter_std_ms: float = DEFAULT_JITTER_STD_MS,
 ) -> dict[str, float]:
     payloads = payloads if payloads is not None else PAYLOADS
     priority_names = priority_names if priority_names is not None else PRIORITY_NAMES
-    loss = build_loss_model(drop_rate, seed, loss_model, burst_length)
+    forward_rate = drop_rate if forward_loss_rate is None else forward_loss_rate
+    loss = build_bidirectional_loss_model(
+        forward_rate,
+        seed,
+        reverse_loss_rate=reverse_loss_rate,
+        loss_model=loss_model,
+        burst_length=burst_length,
+        loss_all_types=loss_all_types,
+    )
+    latency_rng = random.Random((seed + 1) * 7919)
     sent_packets = len(payloads)
     payload_bytes = sum(len(payload) for payload in payloads)
     overhead_bytes = sent_packets * UDP_IP_HEADER_BYTES
@@ -95,7 +115,7 @@ def run_trial(
     delivery_latencies: list[float] = []
     delivery_latency_ms_by_index: dict[int, float] = {}
     for i, (_payload, priority_name) in enumerate(zip(payloads, priority_names, strict=True)):
-        delivered = not loss.should_drop_data()
+        delivered = not loss.should_drop_forward()
         is_critical = is_critical_priority(priority_name)
         if priority_name == "R2_PROTECTED":
             expected_r2_packets += 1
@@ -105,7 +125,7 @@ def run_trial(
             critical_sent += 1
         if delivered:
             received_packets += 1
-            latency_ms = 10.0 - i * 1.0
+            latency_ms = simulated_latency_ms(latency_rng, base_delay_ms, jitter_std_ms)
             delivery_latencies.append(latency_ms)
             delivery_latency_ms_by_index[i] = latency_ms
             if is_critical:
@@ -153,6 +173,12 @@ class DropRateJob:
     loss_model: str
     burst_length: int
     deadline_ms: float
+    forward_loss_rate: float | None = None
+    reverse_loss_rate: float = 0.0
+    loss_all_types: bool = False
+    base_delay_ms: float = DEFAULT_BASE_DELAY_MS
+    jitter_std_ms: float = DEFAULT_JITTER_STD_MS
+    seed: int = 0
 
 
 def run_drop_rate_job(job: DropRateJob) -> dict[str, float]:
@@ -160,12 +186,17 @@ def run_drop_rate_job(job: DropRateJob) -> dict[str, float]:
     for trial in range(job.trials):
         result = run_trial(
             job.drop_rate,
-            seed=trial,
+            seed=job.seed + trial,
             payloads=job.payloads,
             priority_names=job.priority_names,
             loss_model=job.loss_model,
             burst_length=job.burst_length,
             deadline_ms=job.deadline_ms,
+            forward_loss_rate=job.forward_loss_rate,
+            reverse_loss_rate=job.reverse_loss_rate,
+            loss_all_types=job.loss_all_types,
+            base_delay_ms=job.base_delay_ms,
+            jitter_std_ms=job.jitter_std_ms,
         )
         for key, value in result.items():
             totals[key] = totals.get(key, 0.0) + value
@@ -185,6 +216,12 @@ def run_experiment(
     burst_length: int = 3,
     deadline_ms: float = DEFAULT_DEADLINE_MS,
     jobs: int = 1,
+    forward_loss_rate: float | None = None,
+    reverse_loss_rate: float = 0.0,
+    loss_all_types: bool = False,
+    base_delay_ms: float = DEFAULT_BASE_DELAY_MS,
+    jitter_std_ms: float = DEFAULT_JITTER_STD_MS,
+    seed: int = 0,
 ) -> list[dict[str, float]]:
     work = [
         DropRateJob(
@@ -195,6 +232,12 @@ def run_experiment(
             loss_model=loss_model,
             burst_length=burst_length,
             deadline_ms=deadline_ms,
+            forward_loss_rate=forward_loss_rate,
+            reverse_loss_rate=reverse_loss_rate,
+            loss_all_types=loss_all_types,
+            base_delay_ms=base_delay_ms,
+            jitter_std_ms=jitter_std_ms,
+            seed=seed,
         )
         for drop_rate in drop_rates
     ]
@@ -225,14 +268,29 @@ def print_rows(rows: list[dict[str, float]], output: str | Path) -> None:
 
 def main() -> None:
     args = parse_args()
+    ratios = priority_ratios_from_args(args)
+    payloads = build_payloads(args.packet_count) if args.packet_count != len(PAYLOADS) else None
+    priority_names = (
+        build_priority_mix(args.packet_count, ratios, seed=args.seed)
+        if ratios is not None or args.packet_count != len(PAYLOADS)
+        else None
+    )
     rows = run_experiment(
         args.drop_rates,
         args.trials,
         args.output,
+        payloads=payloads,
+        priority_names=priority_names,
         loss_model=args.loss_model,
         burst_length=args.burst_length,
         deadline_ms=args.deadline_ms,
         jobs=args.jobs,
+        forward_loss_rate=args.forward_loss_rate,
+        reverse_loss_rate=args.reverse_loss_rate,
+        loss_all_types=args.loss_all_types,
+        base_delay_ms=args.base_delay_ms,
+        jitter_std_ms=args.jitter_std_ms,
+        seed=args.seed,
     )
     print_rows(rows, args.output)
 

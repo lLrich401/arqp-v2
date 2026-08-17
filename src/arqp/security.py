@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import hashlib
 import os
+import socket
 import sys
 from enum import Enum
+from ipaddress import ip_address
 
 from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
 
@@ -13,6 +15,9 @@ CLIENT_TO_SERVER = 0x00000001
 SERVER_TO_CLIENT = 0x00000002
 _DEFAULT_AEAD_KEY = hashlib.sha256(b"arqp-v2-dev-aead-key").digest()
 _WARNED_DEFAULT_KEY = False
+
+LITERAL_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
+_LOOPBACK_HOST_CACHE: dict[str, bool] = {}
 
 
 class SecurityMode(Enum):
@@ -25,6 +30,75 @@ class SecurityMode(Enum):
         if isinstance(value, cls):
             return value
         return cls(str(value).lower())
+
+
+def _strip_zone_and_brackets(host: str) -> str:
+    cleaned = host.strip()
+    if cleaned.startswith("[") and cleaned.endswith("]"):
+        cleaned = cleaned[1:-1]
+    return cleaned.split("%", 1)[0]
+
+
+def resolve_host_addresses(host: str) -> list[str]:
+    """Resolve a hostname to the list of textual IP addresses it maps to.
+
+    Returns an empty list when the hostname cannot be resolved. Callers must
+    treat an empty list as "unknown", never as "safe".
+    """
+    try:
+        infos = socket.getaddrinfo(host, None, proto=socket.IPPROTO_UDP)
+    except (socket.gaierror, UnicodeError, ValueError, OSError):
+        return []
+    addresses: list[str] = []
+    for info in infos:
+        sockaddr = info[4]
+        if not sockaddr:
+            continue
+        candidate = str(sockaddr[0])
+        if candidate not in addresses:
+            addresses.append(candidate)
+    return addresses
+
+
+def is_loopback_host(host: str, allow_unspecified: bool = True) -> bool:
+    """Return True only when *host* provably refers to the local machine.
+
+    ``127.0.0.1``, ``::1`` and ``localhost`` are always accepted. Any other
+    hostname is resolved through DNS and accepted only when every resolved
+    address is a loopback address. Unresolvable or partially remote hostnames
+    are rejected, so a hostname can never bypass the loopback restriction just
+    because it is not a literal IP address.
+    """
+    if not isinstance(host, str):
+        return False
+    cleaned = _strip_zone_and_brackets(host)
+    if cleaned.lower() in LITERAL_LOOPBACK_HOSTS:
+        return True
+
+    try:
+        parsed = ip_address(cleaned)
+    except ValueError:
+        parsed = None
+    if parsed is not None:
+        if parsed.is_loopback:
+            return True
+        return bool(allow_unspecified and parsed.is_unspecified)
+
+    cache_key = f"{cleaned.lower()}|{int(allow_unspecified)}"
+    cached = _LOOPBACK_HOST_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+
+    addresses = resolve_host_addresses(cleaned)
+    allowed = bool(addresses) and all(
+        is_loopback_host(address, allow_unspecified=False) for address in addresses
+    )
+    _LOOPBACK_HOST_CACHE[cache_key] = allowed
+    return allowed
+
+
+def clear_loopback_host_cache() -> None:
+    _LOOPBACK_HOST_CACHE.clear()
 
 
 def load_shared_key() -> bytes:
