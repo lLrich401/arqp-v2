@@ -33,6 +33,16 @@ The current design is intentionally small so that the recovery behavior can be i
 - QUIC DATAGRAM integration is future work.
 - Full Reed-Solomon/RaptorQ-style FEC, connection migration, and large multi-client WAN validation remain future work.
 
+## Streaming and Compute Limits
+
+- `recv_many(max_packets=64)` is a bounded micro-batch receive API. It reduces repeated receive/cleanup calls, but it is not a distributed stream-processing engine.
+- Packet decode, authentication, metrics, and FEC recovery currently execute synchronously in each connection's event path.
+- The asyncio example keeps per-client protocol state, but recovery computation still runs on the event-loop thread. High connection counts need worker offload and queue-watermark backpressure.
+- `UDPTransport` reuses its socket receive buffer, then creates an application-owned `bytes` value. End-to-end zero-copy delivery and SIMD-accelerated FEC are not implemented.
+- Current benchmarks measure packet and loopback paths. A sustained multi-client streaming-load benchmark with queue depth, event-loop lag, throughput, and tail latency remains future work.
+
+These boundaries distinguish the implemented transport micro-batching from general-purpose stream computation. The current design favors inspectable, bounded per-packet work for the research prototype.
+
 ## Deployment Status
 
 This repository is intended for research experiments, competition submission, and portfolio demonstration. It is not a production-ready transport protocol.

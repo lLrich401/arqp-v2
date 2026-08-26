@@ -30,6 +30,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--drop-rate", type=float, default=0.0)
     parser.add_argument("--drop-data-seq", type=int, action="append", default=[])
     parser.add_argument("--drop-fec", action="store_true")
+    parser.add_argument(
+        "--receive-rounds",
+        type=int,
+        default=40,
+        help="maximum receive polling rounds; lower values are useful for short demonstrations",
+    )
     return parser.parse_args()
 
 
@@ -78,7 +84,7 @@ def main() -> None:
         print(f"sent seq={seq} priority={priority.name} payload={payload!r}")
         time.sleep(0.005)
 
-    for _ in range(40):
+    for _ in range(args.receive_rounds):
         items = conn.recv_many()
         for packet, _ in items:
             payload = conn._decode_ack_payload(packet.payload) if packet.packet_type.name == "ACK" else packet.payload

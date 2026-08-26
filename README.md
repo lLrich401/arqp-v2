@@ -10,6 +10,16 @@ It explores a practical networking question:
 
 ARQP-v2 combines packet priority classes, XOR-based FEC, delayed NACK fallback, recovered DATA delivery, and optional payload security. The repository includes the protocol implementation, UDP/TCP baselines, CSV experiment output, graph generation scripts, and tests.
 
+## One-command judge demo
+
+After installation, one command tells the complete project story: the problem, a real injected packet loss, FEC recovery, delayed-NACK cancellation, application delivery, comparative UDP evidence, and the measured cost.
+
+```bash
+python contest_demo.py
+```
+
+This does not replay a prepared success log. It launches the localhost UDP server and client, deliberately drops one `R2_PROTECTED` packet, and verifies four required recovery events from the live output. A missing event prevents `DEMO PASS` and returns exit code `1`.
+
 ---
 
 ## Project Status
@@ -445,6 +455,8 @@ Therefore, TCP is included as a realtime tradeoff reference point, not as a dire
 
 See `docs/limitations.md`.
 
+`recv_many(max_packets=64)` is a bounded receive micro-batch, not a distributed stream-processing engine. Packet decode, authentication, and FEC recovery currently run synchronously in each connection's event path. Large multi-client deployments still need worker offload, queue-watermark backpressure, and dedicated streaming-load benchmarks.
+
 Short version:
 
 * The default `balanced` R2 FEC profile can recover up to two lost DATA shards per group when enough repair packets arrive.
@@ -486,7 +498,7 @@ pytest
 Expected result:
 
 ```text
-115 passed
+118 passed
 ```
 
 ---

@@ -10,6 +10,26 @@
 
 ARQP-v2는 패킷을 우선순위로 나누고, 중요한 데이터에만 선택적으로 복구 비용을 사용합니다. 이 저장소는 프로토콜 구현, UDP/TCP baseline, 재현 가능한 CSV/PNG 실험 결과, 문서, 테스트를 함께 제공합니다.
 
+## 1분 심사용 데모
+
+설치 후 아래 **한 명령**만 실행하면 문제 정의, 실제 패킷 손실, FEC 복구, NACK 취소, 애플리케이션 전달, UDP 비교 수치와 비용까지 순서대로 확인할 수 있습니다.
+
+```powershell
+python contest_demo.py
+```
+
+이 데모는 준비된 성공 로그를 재생하지 않습니다. 매번 localhost UDP 서버와 클라이언트를 직접 실행해 `R2_PROTECTED` 패킷 하나를 버리고, 필수 복구 이벤트 네 가지를 실제 로그에서 검증합니다. 하나라도 확인되지 않으면 `DEMO PASS`를 출력하지 않고 종료 코드 `1`을 반환합니다.
+
+기본 출력은 영상 촬영에 바로 사용할 수 있도록 우선순위 정책, FEC/NACK 용어, DATA 1~8 패킷 흐름, FEC 그룹 분석, XOR 복구식, 복구 상태 머신, 원본 로그, 결과 막대그래프와 한계까지 보여줍니다. 촬영 속도를 더 늦추려면 `python contest_demo.py --pace 0.8`, 지연 없이 빠르게 검증만 하려면 `python contest_demo.py --no-pause`를 사용합니다.
+
+제출용 한국어 음성·자막 MP4를 다시 생성하려면 다음 한 명령을 실행합니다. 실제 복구 데모가 실패하면 영상도 생성되지 않습니다.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File video/build_submission_video.ps1
+```
+
+완성 파일은 `submission/ARQP-v2-open-source-contest.mp4`에 생성됩니다.
+
 ---
 
 ## 현재 상태
@@ -92,6 +112,14 @@ python -m pip install -e .[dev]
 ---
 
 ## 로컬 데모
+
+발표·심사용 통합 데모(권장):
+
+```powershell
+python contest_demo.py
+```
+
+아래는 서버와 클라이언트를 직접 관찰하거나 별도로 제어할 때 사용하는 저수준 실행 방법입니다.
 
 서버 실행:
 
@@ -251,7 +279,7 @@ python -m pytest
 현재 기대 결과:
 
 ```text
-115 passed
+118 passed
 ```
 
 품질 게이트:
@@ -269,6 +297,9 @@ python -m build
 ## 한계
 
 * 연구용 프로토타입이며 production-ready transport가 아닙니다.
+* `recv_many(max_packets=64)`는 수신 호출 비용과 상태 정리 횟수를 줄이는 **제한된 마이크로배치** API이며, Kafka/Flink 같은 분산 스트림 연산 엔진이 아닙니다.
+* 현재 패킷 decode, 인증, FEC 복구는 연결별 이벤트 경로에서 동기식으로 수행됩니다. 대규모 다중 연결에서는 worker 분리, queue watermark, backpressure 측정이 추가로 필요합니다.
+* `UDPTransport`는 수신 버퍼를 재사용하지만 애플리케이션 전달용 `bytes`를 생성합니다. 완전한 zero-copy 또는 SIMD FEC 연산은 아직 구현하지 않았습니다.
 * 기본 `balanced` R2 FEC는 repair가 충분히 도착하면 그룹당 최대 두 개의 DATA shard를 복구할 수 있습니다.
 * 선택형 `strong` FEC profile은 높은 손실 실험에서 R2 repair shard를 최대 세 개까지 생성할 수 있습니다.
 * repair 수를 초과하는 연속 손실은 FEC만으로 완전 복구하기 어렵습니다.
